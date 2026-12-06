@@ -5,16 +5,17 @@
 <h1 align="center">QuotaBar</h1>
 
 <p align="center">
-  <strong>Native Windows 11 taskbar &amp; notch monitor for Claude and Gemini AI quotas — in ~1.6 MB of RAM.</strong>
+  <strong>Ultra-lightweight native taskbar &amp; notch monitor for AI quotas (~1.6 MB RAM) — modular by provider, built in Rust.</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/Krlooo/QuotaBar/releases/latest">
     <img src="https://img.shields.io/github/v/release/Krlooo/QuotaBar?style=flat-square&color=4E8CFF" alt="Latest Release" />
   </a>
-  <img src="https://img.shields.io/badge/platform-Windows%2011-0078D4?style=flat-square" alt="Windows 11" />
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/macOS%20%26%20Linux-Planned-6B7280?style=flat-square" alt="macOS & Linux Planned" />
   <img src="https://img.shields.io/badge/RAM-~1.6%20MB-28C86E?style=flat-square" alt="1.6 MB RAM" />
-  <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Direct2D-D97757?style=flat-square" alt="Rust + Direct2D" />
+  <img src="https://img.shields.io/badge/built%20with-Rust-D97757?style=flat-square" alt="Rust" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-gray?style=flat-square" alt="MIT License" />
   </a>
@@ -22,7 +23,10 @@
 
 ---
 
-**QuotaBar** embeds your live **Claude** (5h &amp; 7d windows) and **Gemini / Antigravity** quota percentages directly inside the unused left space of the Windows 11 taskbar — zero Electron, zero WebView, zero GPU bloat.
+**QuotaBar** embeds live AI usage quotas directly into your desktop taskbar (or top notch) with zero Electron, zero WebView, and zero GPU bloat.
+
+- **Today:** Native **Windows 10 / 11** backend (Win32 + Direct2D + DirectComposition) with **Claude**, **Gemini / Antigravity**, and **custom local JSON** sources out of the box.
+- **Modular core:** Provider sync, config, and auto-update logic are platform-agnostic Rust — designed to expand across **more AI providers** (OpenAI/Codex, Cursor, Copilot, OpenRouter, Ollama) and **macOS / Linux** native frontends.
 
 ## Quick Install
 
@@ -57,6 +61,17 @@ flowchart LR
 - **Hover** the taskbar pill to peek at 5-hour and 7-day quota bars + reset countdowns.
 - **Left-click** to pin/unpin the flyout; **middle-click** to force an immediate sync.
 - **Right-click** the pill or system tray icon to open **Settings** (Start with Windows, Taskbar/Notch mode, Auto/Dark/Light theme, S/M/L size, sync interval, providers, optional AI news).
+
+## Providers & Platform Roadmap
+
+| Area | Status | Notes |
+| :--- | :--- | :--- |
+| **Claude (5h &amp; 7d)** | Supported | Reads local authenticated Claude Code session (`~/.claude/.credentials.json`). |
+| **Gemini / Antigravity** | Supported | Reads live quota via `agy usage --json`. |
+| **Custom JSON source** | Supported | Point `DataSource::LocalFile` in `config.json` to any script or local quota file. |
+| **OpenAI / Cursor / Copilot / Ollama** | Planned | Modular `DataSource` enum in `src/providers.rs` &amp; `src/sync.rs` — PRs welcome. |
+| **Windows 10 / 11** | Supported | Native Win32 + Direct2D + DirectComposition (`WS_CHILD` in taskbar). |
+| **macOS &amp; Linux** | Planned | Core modules (`providers`, `sync`, `updater`) are already cross-platform; native menu bar / Wayland frontends next. |
 
 ## Build from Source
 
