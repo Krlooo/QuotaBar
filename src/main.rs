@@ -24,13 +24,13 @@ use windows::Win32::Foundation::{
     POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{
@@ -54,7 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{PCWSTR, s, w};
 
 const FLYOUT_W: f32 = 332.0;
 const TASKBAR_INSET: f32 = 10.0;
@@ -128,6 +128,21 @@ fn trim_working_set() {
 }
 
 fn apply_dwm_glass(hwnd: HWND, dark: bool) {
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+    #[repr(C)]
+    struct WindowCompositionAttribData {
+        attrib: u32,
+        pv_data: *mut core::ffi::c_void,
+        cb_data: usize,
+    }
+    type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+
     unsafe {
         let margins = MARGINS {
             cxLeftWidth: -1,
@@ -150,13 +165,25 @@ fn apply_dwm_glass(hwnd: HWND, dark: bool) {
             &corner as *const _ as *const core::ffi::c_void,
             std::mem::size_of_val(&corner) as u32,
         );
-        let backdrop = DWMSBT_TRANSIENTWINDOW;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop as *const _ as *const core::ffi::c_void,
-            std::mem::size_of_val(&backdrop) as u32,
-        );
+
+        // Resolve SetWindowCompositionAttribute dynamically from user32.dll
+        if let Ok(hmod) = GetModuleHandleW(w!("user32.dll")) {
+            if let Some(proc_fn) = GetProcAddress(hmod, s!("SetWindowCompositionAttribute")) {
+                let set_wca: SetWcaFn = std::mem::transmute(proc_fn);
+                let mut policy = AccentPolicy {
+                    accent_state: 4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
+                    accent_flags: 2,
+                    gradient_color: if dark { 0x66161414 } else { 0x88F6F4F4 },
+                    animation_id: 0,
+                };
+                let mut data = WindowCompositionAttribData {
+                    attrib: 19, // WCA_ACCENT_POLICY
+                    pv_data: (&mut policy as *mut AccentPolicy).cast(),
+                    cb_data: std::mem::size_of::<AccentPolicy>(),
+                };
+                set_wca(hwnd, &mut data);
+            }
+        }
     }
 }
 

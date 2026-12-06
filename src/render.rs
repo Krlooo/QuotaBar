@@ -98,37 +98,37 @@ impl Palette {
         }
         if light_apps {
             Self {
-                surface: Rgba::new(0.97, 0.97, 0.99, 0.56),
-                footer: Rgba::new(0.92, 0.92, 0.96, 0.42),
-                border: Rgba::new(1.0, 1.0, 1.0, 0.72),
+                surface: Rgba::new(1.0, 1.0, 1.0, 0.24),
+                footer: Rgba::new(0.0, 0.0, 0.0, 0.04),
+                border: Rgba::new(1.0, 1.0, 1.0, 0.78),
                 divider: Rgba::new(0.0, 0.0, 0.0, 0.09),
-                track: Rgba::new(0.0, 0.0, 0.0, 0.10),
-                btn_bg: Rgba::new(1.0, 1.0, 1.0, 0.42),
-                btn_hover: Rgba::new(1.0, 1.0, 1.0, 0.68),
-                active_bg: Rgba::new(1.0, 1.0, 1.0, 0.85),
+                track: Rgba::new(0.0, 0.0, 0.0, 0.12),
+                btn_bg: Rgba::new(1.0, 1.0, 1.0, 0.36),
+                btn_hover: Rgba::new(1.0, 1.0, 1.0, 0.62),
+                active_bg: Rgba::new(1.0, 1.0, 1.0, 0.84),
                 toggle_on: Rgba::hex(0x0067C0, 0.95),
                 toggle_off: Rgba::new(0.0, 0.0, 0.0, 0.18),
                 toggle_knob: Rgba::hex(0xFFFFFF, 1.0),
-                text_primary: Rgba::hex(0x141418, 0.96),
-                text_muted: Rgba::hex(0x464652, 0.92),
-                text_dim: Rgba::hex(0x646472, 0.88),
+                text_primary: Rgba::hex(0x101014, 0.98),
+                text_muted: Rgba::hex(0x3A3A46, 0.94),
+                text_dim: Rgba::hex(0x585866, 0.90),
             }
         } else {
             Self {
-                surface: Rgba::new(0.09, 0.09, 0.12, 0.52),
-                footer: Rgba::new(0.05, 0.05, 0.08, 0.38),
-                border: Rgba::new(1.0, 1.0, 1.0, 0.28),
-                divider: Rgba::new(1.0, 1.0, 1.0, 0.10),
-                track: Rgba::new(1.0, 1.0, 1.0, 0.12),
-                btn_bg: Rgba::new(1.0, 1.0, 1.0, 0.09),
-                btn_hover: Rgba::new(1.0, 1.0, 1.0, 0.17),
-                active_bg: Rgba::new(1.0, 1.0, 1.0, 0.22),
-                toggle_on: Rgba::hex(0x5294FF, 0.95),
-                toggle_off: Rgba::new(1.0, 1.0, 1.0, 0.15),
+                surface: Rgba::new(0.06, 0.06, 0.09, 0.22),
+                footer: Rgba::new(0.0, 0.0, 0.0, 0.14),
+                border: Rgba::new(1.0, 1.0, 1.0, 0.34),
+                divider: Rgba::new(1.0, 1.0, 1.0, 0.11),
+                track: Rgba::new(1.0, 1.0, 1.0, 0.14),
+                btn_bg: Rgba::new(1.0, 1.0, 1.0, 0.10),
+                btn_hover: Rgba::new(1.0, 1.0, 1.0, 0.19),
+                active_bg: Rgba::new(1.0, 1.0, 1.0, 0.24),
+                toggle_on: Rgba::hex(0x5294FF, 0.96),
+                toggle_off: Rgba::new(1.0, 1.0, 1.0, 0.18),
                 toggle_knob: Rgba::hex(0xFFFFFF, 0.98),
-                text_primary: Rgba::hex(0xF6F6FA, 0.98),
-                text_muted: Rgba::hex(0xC2C2D0, 0.90),
-                text_dim: Rgba::hex(0x9494A4, 0.82),
+                text_primary: Rgba::hex(0xFFFFFF, 0.98),
+                text_muted: Rgba::hex(0xD2D2DE, 0.92),
+                text_dim: Rgba::hex(0xA6A6B6, 0.84),
             }
         }
     }
@@ -1211,8 +1211,8 @@ impl D2dRenderer {
         if settings_open {
             let prov_count = config.subscriptions.len() as f32;
             let err_h = if has_err { 24.0 } else { 0.0 };
-            // Header(44) + General(204) + Providers(34 + 30*N) + Footer(38)
-            44.0 + 1.0 + 204.0 + 1.0 + 34.0 + prov_count * 30.0 + err_h + 1.0 + 38.0
+            // Header(44) + General(208) + Providers(42 + 30*N) + Footer(38)
+            44.0 + 1.0 + 208.0 + 1.0 + 42.0 + prov_count * 30.0 + err_h + 1.0 + 38.0
         } else {
             let enabled = config.subscriptions.iter().filter(|s| s.enabled).count().max(1) as f32;
             // Each provider section: 90px + 1px divider, plus 40px footer
