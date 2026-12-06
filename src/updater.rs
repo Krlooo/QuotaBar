@@ -163,14 +163,17 @@ pub fn check_and_apply_update() -> bool {
         use std::process::Command;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let cur = current_exe.display().to_string();
-        let stg = staging_exe.display().to_string();
+        let cur = current_exe.display().to_string().replace('\'', "''");
+        let stg = staging_exe.display().to_string().replace('\'', "''");
         // Wait for current process to exit, replace binary, re-register version, and relaunch.
-        let script = format!(
-            "ping 127.0.0.1 -n 3 > nul & move /Y \"{stg}\" \"{cur}\" > nul & \"{cur}\" --install & start \"\" \"{cur}\""
+        let ps = format!(
+            "Start-Sleep -Seconds 2; \
+             Move-Item -Force -LiteralPath '{stg}' -Destination '{cur}'; \
+             Start-Process -Wait -FilePath '{cur}' -ArgumentList '--install'; \
+             Start-Process -FilePath '{cur}'"
         );
-        if Command::new("cmd")
-            .args(["/C", &script])
+        if Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .is_ok()
