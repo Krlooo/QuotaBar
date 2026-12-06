@@ -10,7 +10,6 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const DATA_URL: &str = "https://hayahora.futbol/estado/data.json";
-pub const WEB_URL: &str = "https://hayahora.futbol/";
 
 #[derive(Debug, Clone, Default)]
 pub struct LaLigaStatus {

@@ -848,11 +848,13 @@ unsafe extern "system" fn bar_wnd_proc(
                 match app.zone_at_bar_x(lx) {
                     BarHoverZone::News => return app.dismiss_current_news(true),
                     BarHoverZone::LaLiga => {
-                        if app.laliga_status.warp_installed && !app.laliga_status.warp_connected {
-                            app.trigger_warp_action(true);
-                            return None;
+                        if app.laliga_status.warp_installed {
+                            let connect = !app.laliga_status.warp_connected;
+                            app.trigger_warp_action(connect);
+                        } else {
+                            app.trigger_laliga_fetch();
                         }
-                        return Some(laliga::WEB_URL.to_string());
+                        return None;
                     }
                     _ => {}
                 }
@@ -880,11 +882,7 @@ unsafe extern "system" fn bar_wnd_proc(
                         let _ = app.dismiss_current_news(false);
                     }
                     BarHoverZone::LaLiga => {
-                        if app.laliga_status.warp_connected {
-                            app.trigger_warp_action(false);
-                        } else {
-                            app.trigger_laliga_fetch();
-                        }
+                        app.trigger_laliga_fetch();
                     }
                     _ => app.trigger_sync(),
                 }
