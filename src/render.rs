@@ -1463,6 +1463,7 @@ impl D2dRenderer {
         self.fill_rect(1.0, foot_y - 1.0, w - 2.0, 1.0, pal.divider);
         self.fill_rounded(1.0, foot_y, w - 2.0, 37.0, 10.0, pal.footer);
         self.fill_rect(1.0, foot_y, w - 2.0, 12.0, pal.footer);
-        self.draw_text("QuotaBar v0.2 · Direct2D", &self.fmt_meta, 16.0, foot_y, w - 32.0, 38.0, pal.text_dim);
+        let footer_ver = format!("QuotaBar v{} · Direct2D", env!("CARGO_PKG_VERSION"));
+        self.draw_text(&footer_ver, &self.fmt_meta, 16.0, foot_y, w - 32.0, 38.0, pal.text_dim);
     }
 }
