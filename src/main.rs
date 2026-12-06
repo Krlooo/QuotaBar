@@ -5,6 +5,7 @@ mod autostart;
 mod icons;
 mod installer;
 mod laliga;
+mod local_llm;
 mod news;
 mod providers;
 mod render;
@@ -14,6 +15,7 @@ mod updater;
 
 use chrono::{DateTime, Utc};
 use laliga::LaLigaStatus;
+use local_llm::{LocalLlmStatus, LocalLlmTracker};
 use news::NewsItem;
 use providers::{AppConfig, DataSource, DockPosition, ThemeMode};
 use render::{BarHoverZone, D2dRenderer, DCompBarSurface, HitAction, HitBox};
@@ -67,6 +69,7 @@ const WM_NEWS_DONE: u32 = WM_APP + 3;
 const WM_UPDATE_READY: u32 = WM_APP + 4;
 const WM_LALIGA_DONE: u32 = WM_APP + 5;
 const WM_WARP_DONE: u32 = WM_APP + 6;
+const WM_LOCAL_LLM_DONE: u32 = WM_APP + 7;
 
 const CMD_SETTINGS: usize = 1001;
 const CMD_SYNC: usize = 1002;
@@ -79,6 +82,7 @@ const TIMER_TICK: usize = 4;
 const TIMER_UPDATE_INIT: usize = 5;
 const TIMER_UPDATE_PERIODIC: usize = 6;
 const TIMER_WARP: usize = 7;
+const TIMER_LOCAL_LLM: usize = 8;
 
 struct SyncResult {
     config: AppConfig,
@@ -114,6 +118,10 @@ struct App {
     pending_laliga: Arc<Mutex<Option<LaLigaStatus>>>,
     pending_warp: Arc<Mutex<Option<(bool, bool)>>>,
     warp_polling: Arc<std::sync::atomic::AtomicBool>,
+    local_llm_status: LocalLlmStatus,
+    local_llm_tracker: Arc<Mutex<LocalLlmTracker>>,
+    pending_local_llm: Arc<Mutex<Option<LocalLlmStatus>>>,
+    local_llm_polling: Arc<std::sync::atomic::AtomicBool>,
     news_queue: Vec<NewsItem>,
     pending_news: Arc<Mutex<Option<Vec<NewsItem>>>>,
     pending_sync: Arc<Mutex<Option<SyncResult>>>,
@@ -288,8 +296,13 @@ impl App {
         if self.config.dock_position == DockPosition::Taskbar {
             let dpi = window_dpi(self.bar_hwnd);
             let scale = (dpi / 96.0).max(1.0);
-            let (lw, lh, _, _, _) =
-                self.renderer.measure_bar_layout(&self.config, &self.laliga_status, self.current_news());
+            let layout = self.renderer.measure_bar_layout(
+                &self.config,
+                &self.laliga_status,
+                &self.local_llm_status,
+                self.current_news(),
+            );
+            let (lw, lh) = (layout.w, layout.h);
             let pw = (lw * scale).round().max(1.0) as i32;
             let ph = (lh * scale).round().max(1.0) as i32;
 
@@ -319,18 +332,24 @@ impl App {
             let zone = self.bar_hover_zone;
             let news = self.current_news().cloned();
             let laliga = self.laliga_status.clone();
+            let local_llm = self.local_llm_status.clone();
             if let Some(dcomp) = self.dcomp_bar.as_mut() {
                 let renderer = &self.renderer;
                 let config = &self.config;
                 dcomp.present(pw as u32, ph as u32, dpi, |rt| {
-                    renderer.draw_bar_pill_on(rt, config, &laliga, news.as_ref(), light, zone, lw, lh);
+                    renderer.draw_bar_pill_on(rt, config, &laliga, &local_llm, news.as_ref(), light, zone, lw, lh);
                 });
             }
         } else {
             let dpi = window_dpi(self.notch_hwnd);
             let scale = (dpi / 96.0).max(1.0);
-            let (lw, lh, _, _, _) =
-                self.renderer.measure_bar_layout(&self.config, &self.laliga_status, None);
+            let layout = self.renderer.measure_bar_layout(
+                &self.config,
+                &self.laliga_status,
+                &self.local_llm_status,
+                None,
+            );
+            let (lw, lh) = (layout.w, layout.h);
             let pw = (lw * scale).round() as i32;
             let (mon, _) = primary_monitor_rects(self.notch_hwnd);
             let x = mon.left + ((mon.right - mon.left - pw) / 2).max(0);
@@ -338,26 +357,36 @@ impl App {
             let light = self.is_light_bar();
             let zone = self.bar_hover_zone;
             let laliga = self.laliga_status.clone();
+            let local_llm = self.local_llm_status.clone();
             self.renderer.present_layered(self.notch_hwnd, x, y, lw, lh, dpi, |r, w, h| {
-                r.draw_bar_pill(&self.config, &laliga, None, light, zone, w, h);
+                r.draw_bar_pill(&self.config, &laliga, &local_llm, None, light, zone, w, h);
             });
         }
     }
 
     fn zone_at_bar_x(&self, lx: f32) -> BarHoverZone {
-        let (_, _, laliga_box, news_box, quota_w) =
-            self.renderer.measure_bar_layout(&self.config, &self.laliga_status, self.current_news());
-        if let Some((bx, bw)) = laliga_box {
+        let layout = self.renderer.measure_bar_layout(
+            &self.config,
+            &self.laliga_status,
+            &self.local_llm_status,
+            self.current_news(),
+        );
+        if let Some((bx, bw)) = layout.laliga_box {
             if lx >= bx && lx <= bx + bw {
                 return BarHoverZone::LaLiga;
             }
         }
-        if let Some((nx, nw)) = news_box {
+        if let Some((mx, mw)) = layout.local_llm_box {
+            if lx >= mx && lx <= mx + mw {
+                return BarHoverZone::LocalLlm;
+            }
+        }
+        if let Some((nx, nw)) = layout.news_box {
             if lx >= nx && lx <= nx + nw {
                 return BarHoverZone::News;
             }
         }
-        if lx <= quota_w {
+        if lx <= layout.quota_w {
             BarHoverZone::Quotas
         } else {
             BarHoverZone::None
@@ -430,6 +459,34 @@ impl App {
         });
     }
 
+    fn trigger_local_llm_poll(&mut self) {
+        if !self.config.show_local_llm {
+            return;
+        }
+        use std::sync::atomic::Ordering;
+        if self.local_llm_polling.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let polling = self.local_llm_polling.clone();
+        let tracker = self.local_llm_tracker.clone();
+        let slot = self.pending_local_llm.clone();
+        let target_hwnd = self.notch_hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let st = if let Ok(mut tr) = tracker.lock() {
+                tr.poll()
+            } else {
+                LocalLlmStatus::default()
+            };
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(st);
+            }
+            polling.store(false, Ordering::Release);
+            unsafe {
+                let _ = PostMessageW(HWND(target_hwnd as *mut _), WM_LOCAL_LLM_DONE, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
     fn trigger_news_fetch(&mut self) {
         if !self.config.show_news {
             return;
@@ -486,6 +543,7 @@ impl App {
         if let Some(dcomp) = self.dcomp_flyout.as_mut() {
             let renderer = &self.renderer;
             let config = &self.config;
+            let local_llm = &self.local_llm_status;
             let now = self.now;
             let pinned = self.pinned;
             let syncing = self.syncing;
@@ -503,6 +561,7 @@ impl App {
                     new_hits = renderer.draw_flyout_on(
                         rt,
                         config,
+                        local_llm,
                         now,
                         light,
                         pinned,
@@ -531,6 +590,7 @@ impl App {
         };
         let lh = self.renderer.flyout_height(
             &self.config,
+            &self.local_llm_status,
             self.settings_open,
             self.settings_error.is_some(),
             bubble,
@@ -729,6 +789,14 @@ impl App {
                 let _ = self.config.save(&self.config_path);
                 if self.config.show_laliga && !self.laliga_status.checked {
                     self.trigger_laliga_fetch();
+                }
+                self.sync_visibility();
+            }
+            HitAction::ToggleLocalLlm => {
+                self.config.show_local_llm = !self.config.show_local_llm;
+                let _ = self.config.save(&self.config_path);
+                if self.config.show_local_llm {
+                    self.trigger_local_llm_poll();
                 }
                 self.sync_visibility();
             }
@@ -992,6 +1060,27 @@ unsafe extern "system" fn bar_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_LOCAL_LLM_DONE => {
+            with_app(|app| {
+                let res = app.pending_local_llm.lock().ok().and_then(|mut g| g.take());
+                if let Some(st) = res {
+                    let was_active = app.local_llm_status.active;
+                    let changed = was_active != st.active
+                        || app.local_llm_status.bar_label() != st.bar_label()
+                        || app.local_llm_status.phase != st.phase
+                        || app.local_llm_status.ctx_used != st.ctx_used
+                        || app.local_llm_status.decoded_tokens != st.decoded_tokens;
+                    app.local_llm_status = st;
+                    if changed {
+                        app.paint_bar();
+                    }
+                    if app.is_flyout_open() && !app.settings_open && (app.local_llm_status.active || was_active) {
+                        app.paint_flyout();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_UPDATE_READY => unsafe {
             PostQuitMessage(0);
             LRESULT(0)
@@ -1051,6 +1140,11 @@ unsafe extern "system" fn bar_wnd_proc(
                 TIMER_WARP => {
                     with_app(|app| {
                         app.trigger_warp_poll();
+                    });
+                }
+                TIMER_LOCAL_LLM => {
+                    with_app(|app| {
+                        app.trigger_local_llm_poll();
                     });
                 }
                 TIMER_UPDATE_INIT => {
@@ -1374,6 +1468,10 @@ fn main() {
         pending_laliga: Arc::new(Mutex::new(None)),
         pending_warp: Arc::new(Mutex::new(None)),
         warp_polling: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        local_llm_status: LocalLlmStatus::default(),
+        local_llm_tracker: Arc::new(Mutex::new(LocalLlmTracker::default())),
+        pending_local_llm: Arc::new(Mutex::new(None)),
+        local_llm_polling: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         news_queue: Vec::new(),
         pending_news: Arc::new(Mutex::new(None)),
         pending_sync: Arc::new(Mutex::new(None)),
@@ -1386,6 +1484,7 @@ fn main() {
         app.trigger_sync();
         app.trigger_news_fetch();
         app.trigger_laliga_fetch();
+        app.trigger_local_llm_poll();
     });
     trim_working_set();
 
@@ -1394,6 +1493,7 @@ fn main() {
         SetTimer(notch_hwnd, TIMER_THEME, 2000, None);
         SetTimer(notch_hwnd, TIMER_TICK, 30_000, None);
         SetTimer(notch_hwnd, TIMER_WARP, 4_000, None);
+        SetTimer(notch_hwnd, TIMER_LOCAL_LLM, 1_500, None);
         SetTimer(notch_hwnd, TIMER_UPDATE_INIT, 15_000, None);
         SetTimer(notch_hwnd, TIMER_UPDATE_PERIODIC, 6 * 3600 * 1000, None);
 

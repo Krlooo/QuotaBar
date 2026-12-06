@@ -186,6 +186,8 @@ pub struct AppConfig {
     pub show_news: bool,
     #[serde(default = "default_true")]
     pub show_laliga: bool,
+    #[serde(default = "default_true")]
+    pub show_local_llm: bool,
 }
 
 impl Default for AppConfig {
@@ -236,6 +238,7 @@ impl Default for AppConfig {
             sync_interval_secs: default_sync_interval(),
             show_news: false,
             show_laliga: true,
+            show_local_llm: true,
         }
     }
 }

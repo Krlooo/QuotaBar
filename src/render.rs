@@ -1,5 +1,6 @@
 use crate::icons::Rgba;
 use crate::laliga::LaLigaStatus;
+use crate::local_llm::{LocalLlmPhase, LocalLlmStatus};
 use crate::news::NewsItem;
 use crate::providers::{AppConfig, DataSource, DockPosition, NotchSize, Subscription, ThemeMode, UsageLevel};
 use crate::updater::UpdateNotice;
@@ -140,7 +141,18 @@ pub enum BarHoverZone {
     None,
     Quotas,
     LaLiga,
+    LocalLlm,
     News,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BarLayout {
+    pub w: f32,
+    pub h: f32,
+    pub quota_w: f32,
+    pub laliga_box: Option<(f32, f32)>,
+    pub local_llm_box: Option<(f32, f32)>,
+    pub news_box: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,6 +165,7 @@ pub enum HitAction {
     ToggleAutostart,
     ToggleNews,
     ToggleLaLiga,
+    ToggleLocalLlm,
     SetDock(DockPosition),
     SetTheme(ThemeMode),
     SetSize(NotchSize),
@@ -939,6 +952,51 @@ impl D2dRenderer {
         }
     }
 
+    fn draw_chip_icon_on(
+        &self,
+        rt: &ID2D1RenderTarget,
+        x: f32,
+        y: f32,
+        size: f32,
+        color: Rgba,
+        filled: bool,
+    ) {
+        let m = size * 0.20;
+        let bx = x + m;
+        let by = y + m;
+        let bw = size - m * 2.0;
+        let bh = size - m * 2.0;
+        let r = size * 0.14;
+        if filled {
+            self.fill_rounded_on(rt, bx, by, bw, bh, r, Rgba::new(color.r, color.g, color.b, 0.22));
+        }
+        self.stroke_rounded_on(rt, bx, by, bw, bh, r, 1.35, color);
+        let im = size * 0.36;
+        self.fill_rounded_on(rt, x + im, y + im, size - im * 2.0, size - im * 2.0, 1.5, color);
+        // Side pins (top, bottom, left, right)
+        let pin = size * 0.16;
+        for frac in [0.35f32, 0.65f32] {
+            let px = x + size * frac;
+            let py = y + size * frac;
+            self.fill_rect_on(rt, px - 0.6, y, 1.2, pin, color);
+            self.fill_rect_on(rt, px - 0.6, y + size - pin, 1.2, pin, color);
+            self.fill_rect_on(rt, x, py - 0.6, pin, 1.2, color);
+            self.fill_rect_on(rt, x + size - pin, py - 0.6, pin, 1.2, color);
+        }
+    }
+
+    fn format_k_tokens(n: u64) -> String {
+        if n >= 1_000_000 {
+            format!("{:.1}M", n as f64 / 1_000_000.0)
+        } else if n >= 10_000 {
+            format!("{:.0}K", n as f64 / 1_000.0)
+        } else if n >= 1_000 {
+            format!("{:.1}K", n as f64 / 1_000.0)
+        } else {
+            format!("{n}")
+        }
+    }
+
     fn laliga_label(st: &LaLigaStatus) -> &'static str {
         if !st.checked {
             "..."
@@ -955,8 +1013,9 @@ impl D2dRenderer {
         &self,
         config: &AppConfig,
         laliga: &LaLigaStatus,
+        local_llm: &LocalLlmStatus,
         news: Option<&NewsItem>,
-    ) -> (f32, f32, Option<(f32, f32)>, Option<(f32, f32)>, f32) {
+    ) -> BarLayout {
         let (fmt, icon_sz, item_gap, row_gap, pad_x, h) = match config.notch_size {
             NotchSize::Small => (&self.fmt_compact_sm, 12.0, 5.0, 10.0, 10.0, 32.0),
             NotchSize::Medium => (&self.fmt_compact_md, 14.0, 6.0, 12.0, 11.0, 36.0),
@@ -989,6 +1048,16 @@ impl D2dRenderer {
             cursor_x = lx + lw;
         }
 
+        let mut local_llm_box = None;
+        if config.dock_position == DockPosition::Taskbar && config.show_local_llm && local_llm.active {
+            let mx = cursor_x + 8.0;
+            let lbl = local_llm.bar_label();
+            let tw = self.measure_text_width(&lbl, &self.fmt_news).min(190.0);
+            let mw = (9.0 + icon_sz + 5.0 + tw + 9.0).ceil();
+            local_llm_box = Some((mx, mw));
+            cursor_x = mx + mw;
+        }
+
         let mut news_box = None;
         if config.dock_position == DockPosition::Taskbar && config.show_news {
             if let Some(item) = news {
@@ -1004,20 +1073,28 @@ impl D2dRenderer {
             }
         }
 
-        (cursor_x, h, laliga_box, news_box, quota_w)
+        BarLayout {
+            w: cursor_x,
+            h,
+            quota_w,
+            laliga_box,
+            local_llm_box,
+            news_box,
+        }
     }
 
     pub fn draw_bar_pill(
         &self,
         config: &AppConfig,
         laliga: &LaLigaStatus,
+        local_llm: &LocalLlmStatus,
         news: Option<&NewsItem>,
         light_bar: bool,
         hover_zone: BarHoverZone,
         w: f32,
         h: f32,
     ) {
-        self.draw_bar_pill_on(&self.rt, config, laliga, news, light_bar, hover_zone, w, h);
+        self.draw_bar_pill_on(&self.rt, config, laliga, local_llm, news, light_bar, hover_zone, w, h);
     }
 
     pub fn draw_bar_pill_on(
@@ -1025,6 +1102,7 @@ impl D2dRenderer {
         rt: &ID2D1RenderTarget,
         config: &AppConfig,
         laliga: &LaLigaStatus,
+        local_llm: &LocalLlmStatus,
         news: Option<&NewsItem>,
         light_bar: bool,
         hover_zone: BarHoverZone,
@@ -1037,8 +1115,11 @@ impl D2dRenderer {
             NotchSize::Medium => (&self.fmt_compact_md, 14.0, 6.0, 12.0, 12.0, 11.0),
             NotchSize::Large => (&self.fmt_compact_lg, 16.0, 7.0, 14.0, 14.0, 12.0),
         };
-        let (_, _, laliga_box, news_box, quota_w) =
-            self.measure_bar_layout(config, laliga, news);
+        let layout = self.measure_bar_layout(config, laliga, local_llm, news);
+        let quota_w = layout.quota_w;
+        let laliga_box = layout.laliga_box;
+        let local_llm_box = layout.local_llm_box;
+        let news_box = layout.news_box;
 
         let hover_bg = if light_bar {
             Rgba::new(0.0, 0.0, 0.0, 0.06)
@@ -1148,6 +1229,43 @@ impl D2dRenderer {
             let lbl = Self::laliga_label(laliga);
             let tw = self.measure_text_width(lbl, &self.fmt_news);
             self.draw_text_on(rt, lbl, &self.fmt_news, lx + 9.0 + icon_sz + 5.0, 0.0, tw + 4.0, h, txt_col);
+        }
+
+        // Local LLM live throughput pill (shown only when a local model is loaded)
+        if let Some((mx, mw)) = local_llm_box {
+            self.fill_rect_on(rt, mx - 4.0, (h - div_h) * 0.5, 1.0, div_h, div_col);
+            self.fill_rounded_on(
+                rt,
+                mx,
+                0.0,
+                mw,
+                h,
+                6.0,
+                if hover_zone == BarHoverZone::LocalLlm {
+                    hover_bg
+                } else {
+                    Rgba::new(0.0, 0.0, 0.0, 0.005)
+                },
+            );
+            let (chip_col, txt_col, filled) = match local_llm.phase {
+                LocalLlmPhase::Generating => (HEALTHY, fg_base, true),
+                LocalLlmPhase::Prefill => (WARNING, fg_base, true),
+                LocalLlmPhase::Idle => (Rgba::hex(0x38BDF8, 0.95), fg_base, false),
+            };
+            self.draw_chip_icon_on(rt, mx + 9.0, (h - icon_sz) * 0.5, icon_sz, chip_col, filled);
+            let lbl = local_llm.bar_label();
+            let text_w = (mw - (9.0 + icon_sz + 5.0 + 9.0)).max(20.0);
+            let clipped = self.truncate_to_width(&lbl, &self.fmt_news, text_w);
+            self.draw_text_on(
+                rt,
+                &clipped,
+                &self.fmt_news,
+                mx + 9.0 + icon_sz + 5.0,
+                0.0,
+                text_w + 4.0,
+                h,
+                txt_col,
+            );
         }
 
         if let (Some((nx, nw)), Some(item)) = (news_box, news) {
@@ -1309,6 +1427,7 @@ impl D2dRenderer {
     pub fn flyout_height(
         &self,
         config: &AppConfig,
+        local_llm: &LocalLlmStatus,
         settings_open: bool,
         has_err: bool,
         update_bubble: Option<&UpdateNotice>,
@@ -1319,12 +1438,17 @@ impl D2dRenderer {
         if settings_open {
             let prov_count = config.subscriptions.len() as f32;
             let err_h = if has_err { 24.0 } else { 0.0 };
-            // Header(44) + General(238) + Providers(42 + 30*N) + Footer(38)
-            44.0 + 1.0 + 238.0 + 1.0 + 42.0 + prov_count * 30.0 + err_h + 1.0 + 38.0
+            // Header(44) + General(268) + Providers(42 + 30*N) + Footer(38)
+            44.0 + 1.0 + 268.0 + 1.0 + 42.0 + prov_count * 30.0 + err_h + 1.0 + 38.0
         } else {
             let enabled = config.subscriptions.iter().filter(|s| s.enabled).count().max(1) as f32;
-            // Each provider section: 90px + 1px divider, plus 40px footer
-            enabled * 90.0 + (enabled - 1.0) + 1.0 + 40.0
+            let llm_h = if config.show_local_llm && local_llm.active {
+                1.0 + if local_llm.gpu.is_some() { 112.0 } else { 92.0 }
+            } else {
+                0.0
+            };
+            // Each provider section: 90px + 1px divider, plus optional local LLM card, plus 40px footer
+            enabled * 90.0 + (enabled - 1.0) + llm_h + 1.0 + 40.0
         }
     }
 
@@ -1381,6 +1505,7 @@ impl D2dRenderer {
         &self,
         rt: &ID2D1RenderTarget,
         config: &AppConfig,
+        local_llm: &LocalLlmStatus,
         now: DateTime<Utc>,
         light_apps: bool,
         pinned: bool,
@@ -1411,7 +1536,7 @@ impl D2dRenderer {
                 &mut hits,
             );
         } else {
-            self.draw_quotas_content_on(rt, config, now, &pal, pinned, syncing, hover_pt, w, h, &mut hits);
+            self.draw_quotas_content_on(rt, config, local_llm, now, &pal, pinned, syncing, hover_pt, w, h, &mut hits);
         }
 
         self.draw_liquid_glass_rim(rt, w, h, radius, light_apps);
@@ -1422,6 +1547,7 @@ impl D2dRenderer {
         &self,
         rt: &ID2D1RenderTarget,
         config: &AppConfig,
+        local_llm: &LocalLlmStatus,
         now: DateTime<Utc>,
         pal: &Palette,
         pinned: bool,
@@ -1513,6 +1639,97 @@ impl D2dRenderer {
             self.draw_text_on(rt, &w7_txt, &self.fmt_meta_bold, w - 156.0, meta_y, 140.0, 16.0, w7_col);
 
             y += 90.0;
+        }
+
+        // Local LLM live telemetry section (when a local model is loaded)
+        if config.show_local_llm && local_llm.active {
+            self.fill_rect_on(rt, 1.0, y, w - 2.0, 1.0, pal.divider);
+            y += 1.0;
+
+            let (accent, phase_lbl, filled) = match local_llm.phase {
+                LocalLlmPhase::Generating => (HEALTHY, "Generando", true),
+                LocalLlmPhase::Prefill => (WARNING, "Prefill", true),
+                LocalLlmPhase::Idle => (Rgba::hex(0x38BDF8, 1.0), "En reposo", false),
+            };
+            self.draw_chip_icon_on(rt, 16.0, y + 17.0, 16.0, accent, filled);
+
+            let title = self.truncate_to_width(&local_llm.model_name, &self.fmt_name, 168.0);
+            self.draw_text_on(rt, &title, &self.fmt_name, 40.0, y + 11.0, 172.0, 18.0, pal.text_primary);
+
+            let mut sub_parts = vec![local_llm.backend.clone()];
+            if !local_llm.quant.is_empty() {
+                sub_parts.push(local_llm.quant.clone());
+            }
+            if let Some(gb) = local_llm.model_size_gb {
+                sub_parts.push(format!("{gb:.1} GB"));
+            }
+            let sub_txt = sub_parts.join(" · ");
+            self.draw_text_on(rt, &sub_txt, &self.fmt_plan, 40.0, y + 27.0, 175.0, 14.0, pal.text_dim);
+
+            let hero_txt = match local_llm.phase {
+                LocalLlmPhase::Generating => local_llm
+                    .gen_tps
+                    .map(|t| format!("{t:.1} t/s"))
+                    .unwrap_or_else(|| "gen…".into()),
+                LocalLlmPhase::Prefill => local_llm
+                    .prompt_tps
+                    .map(|p| format!("{p:.0} pp/s"))
+                    .unwrap_or_else(|| "prefill".into()),
+                LocalLlmPhase::Idle => local_llm
+                    .gen_tps
+                    .map(|t| format!("{t:.1} t/s"))
+                    .unwrap_or_else(|| "Listo".into()),
+            };
+            self.draw_text_on(rt, &hero_txt, &self.fmt_hero, w - 126.0, y + 12.0, 110.0, 26.0, accent);
+
+            // Context utilization bar
+            let bar_x = 16.0;
+            let bar_y = y + 51.0;
+            let bar_w = w - 32.0;
+            self.fill_rounded_on(rt, bar_x, bar_y, bar_w, 6.0, 3.0, pal.track);
+            let ctx_frac = if local_llm.ctx_max > 0 {
+                (local_llm.ctx_used as f32 / local_llm.ctx_max as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let fill_w = (bar_w * ctx_frac).max(if local_llm.ctx_used > 0 { 4.0 } else { 0.0 });
+            if fill_w > 0.0 {
+                self.fill_rounded_on(rt, bar_x, bar_y, fill_w, 6.0, 3.0, accent);
+            }
+
+            let meta_y = y + 65.0;
+            let ctx_txt = if local_llm.ctx_max > 0 {
+                format!(
+                    "{phase_lbl} · {} / {} ctx",
+                    Self::format_k_tokens(local_llm.ctx_used),
+                    Self::format_k_tokens(local_llm.ctx_max)
+                )
+            } else {
+                phase_lbl.to_string()
+            };
+            self.draw_text_on(rt, &ctx_txt, &self.fmt_meta, 16.0, meta_y, 195.0, 16.0, pal.text_muted);
+
+            let right_meta = if let Some(pp) = local_llm.prompt_tps {
+                format!("PP {pp:.0} t/s")
+            } else if local_llm.decoded_tokens > 0 {
+                format!("{} tok", local_llm.decoded_tokens)
+            } else {
+                String::new()
+            };
+            if !right_meta.is_empty() {
+                self.draw_text_on(rt, &right_meta, &self.fmt_meta_bold, w - 126.0, meta_y, 110.0, 16.0, pal.text_muted);
+            }
+
+            if let Some(gpu) = &local_llm.gpu {
+                let gpu_y = y + 85.0;
+                let vram_used_gb = gpu.vram_used_mb / 1024.0;
+                let vram_total_gb = gpu.vram_total_mb / 1024.0;
+                let left_gpu = format!("{} · {vram_used_gb:.1}/{vram_total_gb:.1} GB", gpu.name);
+                self.draw_text_on(rt, &left_gpu, &self.fmt_meta, 16.0, gpu_y, 185.0, 16.0, pal.text_dim);
+                let right_gpu = format!("{}% · {}°C · {:.0}W", gpu.util_pct, gpu.temp_c, gpu.power_w);
+                let gpu_col = if gpu.temp_c >= 82 { WARNING } else { pal.text_dim };
+                self.draw_text_on(rt, &right_gpu, &self.fmt_meta_bold, w - 136.0, gpu_y, 120.0, 16.0, gpu_col);
+            }
         }
 
         let foot_y = h - 40.0;
@@ -1664,6 +1881,10 @@ impl D2dRenderer {
 
         self.draw_text_on(rt, "Bloqueos LaLiga / WARP", &self.fmt_label, 16.0, y, 175.0, 24.0, pal.text_primary);
         self.draw_toggle_on(rt, w - 50.0, y + 3.0, config.show_laliga, pal, HitAction::ToggleLaLiga, hits);
+        y += 30.0;
+
+        self.draw_text_on(rt, "Modelo local (LLM)", &self.fmt_label, 16.0, y, 175.0, 24.0, pal.text_primary);
+        self.draw_toggle_on(rt, w - 50.0, y + 3.0, config.show_local_llm, pal, HitAction::ToggleLocalLlm, hits);
         y += 30.0;
 
         self.draw_text_on(rt, "Posición", &self.fmt_label, 16.0, y, 120.0, 24.0, pal.text_primary);
