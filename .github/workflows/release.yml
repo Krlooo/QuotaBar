@@ -45,6 +45,18 @@ jobs:
           cargo build --release --locked
           $hash = (Get-FileHash target\release\quotabar.exe -Algorithm SHA256).Hash
           "$hash  quotabar.exe" | Out-File -Encoding ascii target\release\SHA256SUMS.txt
+          $prevTag = (git tag --sort=-v:refname | Select-Object -First 1)
+          if ($prevTag) {
+            $notes = (git log "$prevTag..HEAD" --pretty=format:"- %s" | Select-Object -First 5) -join "`n"
+          } else {
+            $notes = "- Initial release"
+          }
+          $manifest = @{
+            version = "${{ steps.meta.outputs.version }}"
+            download_url = "https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag }}/quotabar.exe"
+            notes = $notes
+          } | ConvertTo-Json
+          $manifest | Out-File -Encoding utf8 target\release\latest.json
 
       - name: Create GitHub Release
         if: steps.meta.outputs.exists != 'True'
@@ -56,3 +68,4 @@ jobs:
           files: |
             target/release/quotabar.exe
             target/release/SHA256SUMS.txt
+            target/release/latest.json

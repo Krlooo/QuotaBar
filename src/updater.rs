@@ -14,16 +14,10 @@ pub struct UpdateNotice {
 }
 
 #[derive(Deserialize)]
-struct GhRelease {
-    tag_name: String,
-    body: Option<String>,
-    assets: Vec<GhAsset>,
-}
-
-#[derive(Deserialize)]
-struct GhAsset {
-    name: String,
-    browser_download_url: String,
+struct LatestManifest {
+    version: String,
+    download_url: String,
+    notes: Option<String>,
 }
 
 fn notice_path() -> Option<PathBuf> {
@@ -90,11 +84,11 @@ fn summarize_notes(body: Option<&str>) -> String {
     }
 }
 
-/// Checks GitHub Releases for a newer version. If found, downloads `status-notch.exe`,
-/// writes `just_updated.json`, schedules silent replacement + relaunch, and returns `true`
-/// so the caller can exit cleanly.
+/// Checks GitHub Releases CDN (`releases/latest/download/latest.json` - no API rate limit).
+/// If a newer version exists, downloads `quotabar.exe`, writes `just_updated.json`,
+/// schedules silent replacement + relaunch, and returns `true` so the caller can exit cleanly.
 pub fn check_and_apply_update() -> bool {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let url = format!("https://github.com/{REPO}/releases/latest/download/latest.json");
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(20)))
         .http_status_as_error(false)
@@ -104,7 +98,6 @@ pub fn check_and_apply_update() -> bool {
     let Ok(mut resp) = agent
         .get(&url)
         .header("User-Agent", format!("QuotaBar/{CURRENT_VERSION}"))
-        .header("Accept", "application/vnd.github+json")
         .call()
     else {
         return false;
@@ -115,21 +108,13 @@ pub fn check_and_apply_update() -> bool {
     let Ok(body) = resp.body_mut().read_to_string() else {
         return false;
     };
-    let Ok(release) = serde_json::from_str::<GhRelease>(&body) else {
+    let Ok(manifest) = serde_json::from_str::<LatestManifest>(&body) else {
         return false;
     };
 
-    if !is_newer(&release.tag_name, CURRENT_VERSION) {
+    if !is_newer(&manifest.version, CURRENT_VERSION) {
         return false;
     }
-
-    let Some(asset) = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("quotabar.exe"))
-    else {
-        return false;
-    };
 
     let Ok(current_exe) = std::env::current_exe() else {
         return false;
@@ -140,7 +125,7 @@ pub fn check_and_apply_update() -> bool {
     let staging_exe = parent_dir.join("quotabar.new.exe");
 
     let Ok(mut dl) = agent
-        .get(&asset.browser_download_url)
+        .get(&manifest.download_url)
         .header("User-Agent", format!("QuotaBar/{CURRENT_VERSION}"))
         .call()
     else {
@@ -164,8 +149,8 @@ pub fn check_and_apply_update() -> bool {
             let _ = fs::create_dir_all(p);
         }
         let notice = UpdateNotice {
-            version: release.tag_name.trim_start_matches('v').to_string(),
-            notes: summarize_notes(release.body.as_deref()),
+            version: manifest.version.trim_start_matches('v').to_string(),
+            notes: summarize_notes(manifest.notes.as_deref()),
         };
         if let Ok(json) = serde_json::to_string(&notice) {
             let _ = fs::write(np, json);
