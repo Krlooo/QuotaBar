@@ -66,6 +66,7 @@ const WM_SYNC_DONE: u32 = WM_APP + 2;
 const WM_NEWS_DONE: u32 = WM_APP + 3;
 const WM_UPDATE_READY: u32 = WM_APP + 4;
 const WM_LALIGA_DONE: u32 = WM_APP + 5;
+const WM_WARP_DONE: u32 = WM_APP + 6;
 
 const CMD_SETTINGS: usize = 1001;
 const CMD_SYNC: usize = 1002;
@@ -77,6 +78,7 @@ const TIMER_THEME: usize = 3;
 const TIMER_TICK: usize = 4;
 const TIMER_UPDATE_INIT: usize = 5;
 const TIMER_UPDATE_PERIODIC: usize = 6;
+const TIMER_WARP: usize = 7;
 
 struct SyncResult {
     config: AppConfig,
@@ -110,6 +112,8 @@ struct App {
     last_laliga_fetch: Instant,
     laliga_status: LaLigaStatus,
     pending_laliga: Arc<Mutex<Option<LaLigaStatus>>>,
+    pending_warp: Arc<Mutex<Option<(bool, bool)>>>,
+    warp_polling: Arc<std::sync::atomic::AtomicBool>,
     news_queue: Vec<NewsItem>,
     pending_news: Arc<Mutex<Option<Vec<NewsItem>>>>,
     pending_sync: Arc<Mutex<Option<SyncResult>>>,
@@ -375,8 +379,31 @@ impl App {
         });
     }
 
+    fn trigger_warp_poll(&mut self) {
+        if !self.config.show_laliga {
+            return;
+        }
+        use std::sync::atomic::Ordering;
+        if self.warp_polling.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let polling = self.warp_polling.clone();
+        let slot = self.pending_warp.clone();
+        let target_hwnd = self.notch_hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let res = laliga::check_warp_status();
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(res);
+            }
+            polling.store(false, Ordering::Release);
+            unsafe {
+                let _ = PostMessageW(HWND(target_hwnd as *mut _), WM_WARP_DONE, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
     fn trigger_warp_action(&mut self, connect: bool) {
-        let slot = self.pending_laliga.clone();
+        let slot = self.pending_warp.clone();
         let target_hwnd = self.notch_hwnd.0 as isize;
         std::thread::spawn(move || {
             if connect {
@@ -384,13 +411,18 @@ impl App {
             } else {
                 laliga::warp_disconnect();
             }
-            std::thread::sleep(Duration::from_millis(1600));
-            let st = laliga::fetch_status();
-            if let Ok(mut guard) = slot.lock() {
-                *guard = Some(st);
-            }
-            unsafe {
-                let _ = PostMessageW(HWND(target_hwnd as *mut _), WM_LALIGA_DONE, WPARAM(0), LPARAM(0));
+            for delay_ms in [600u64, 1000, 1500] {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+                let res = laliga::check_warp_status();
+                if let Ok(mut guard) = slot.lock() {
+                    *guard = Some(res);
+                }
+                unsafe {
+                    let _ = PostMessageW(HWND(target_hwnd as *mut _), WM_WARP_DONE, WPARAM(0), LPARAM(0));
+                }
+                if res.1 == connect {
+                    break;
+                }
             }
         });
     }
@@ -932,10 +964,30 @@ unsafe extern "system" fn bar_wnd_proc(
             with_app(|app| {
                 let res = app.pending_laliga.lock().ok().and_then(|mut g| g.take());
                 if let Some(st) = res {
-                    app.laliga_status = st;
+                    if st.checked {
+                        app.laliga_status = st;
+                    } else {
+                        app.laliga_status.warp_installed = st.warp_installed;
+                        app.laliga_status.warp_connected = st.warp_connected;
+                    }
                     app.paint_bar();
                 }
                 trim_working_set();
+            });
+            LRESULT(0)
+        }
+        WM_WARP_DONE => {
+            with_app(|app| {
+                let res = app.pending_warp.lock().ok().and_then(|mut g| g.take());
+                if let Some((installed, connected)) = res {
+                    if app.laliga_status.warp_installed != installed
+                        || app.laliga_status.warp_connected != connected
+                    {
+                        app.laliga_status.warp_installed = installed;
+                        app.laliga_status.warp_connected = connected;
+                        app.paint_bar();
+                    }
+                }
             });
             LRESULT(0)
         }
@@ -993,6 +1045,11 @@ unsafe extern "system" fn bar_wnd_proc(
                         {
                             app.trigger_laliga_fetch();
                         }
+                    });
+                }
+                TIMER_WARP => {
+                    with_app(|app| {
+                        app.trigger_warp_poll();
                     });
                 }
                 TIMER_UPDATE_INIT => {
@@ -1314,6 +1371,8 @@ fn main() {
         last_laliga_fetch: Instant::now(),
         laliga_status: LaLigaStatus::default(),
         pending_laliga: Arc::new(Mutex::new(None)),
+        pending_warp: Arc::new(Mutex::new(None)),
+        warp_polling: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         news_queue: Vec::new(),
         pending_news: Arc::new(Mutex::new(None)),
         pending_sync: Arc::new(Mutex::new(None)),
@@ -1333,6 +1392,7 @@ fn main() {
         SetTimer(notch_hwnd, TIMER_ZORDER, 2000, None);
         SetTimer(notch_hwnd, TIMER_THEME, 2000, None);
         SetTimer(notch_hwnd, TIMER_TICK, 30_000, None);
+        SetTimer(notch_hwnd, TIMER_WARP, 4_000, None);
         SetTimer(notch_hwnd, TIMER_UPDATE_INIT, 15_000, None);
         SetTimer(notch_hwnd, TIMER_UPDATE_PERIODIC, 6 * 3600 * 1000, None);
 

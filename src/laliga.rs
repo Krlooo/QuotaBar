@@ -1,5 +1,6 @@
 use serde::Deserialize;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 #[cfg(target_os = "windows")]
@@ -15,6 +16,7 @@ pub const WEB_URL: &str = "https://hayahora.futbol/";
 pub struct LaLigaStatus {
     pub checked: bool,
     pub blocked: bool,
+    #[allow(dead_code)]
     pub blocked_entries: usize,
     pub warp_installed: bool,
     pub warp_connected: bool,
@@ -36,21 +38,27 @@ struct StateChange {
     state: bool,
 }
 
-fn find_warp_cli() -> Option<String> {
-    let candidates = [
-        "warp-cli",
-        r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe",
-    ];
-    for c in candidates {
-        let mut cmd = Command::new(c);
-        cmd.arg("--version");
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        if cmd.output().is_ok_and(|o| o.status.success()) {
-            return Some(c.to_string());
-        }
-    }
-    None
+static WARP_BIN: OnceLock<Option<String>> = OnceLock::new();
+
+fn find_warp_cli() -> Option<&'static str> {
+    WARP_BIN
+        .get_or_init(|| {
+            let candidates = [
+                "warp-cli",
+                r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe",
+            ];
+            for c in candidates {
+                let mut cmd = Command::new(c);
+                cmd.arg("--version");
+                #[cfg(target_os = "windows")]
+                cmd.creation_flags(CREATE_NO_WINDOW);
+                if cmd.output().is_ok_and(|o| o.status.success()) {
+                    return Some(c.to_string());
+                }
+            }
+            None
+        })
+        .as_deref()
 }
 
 pub fn check_warp_status() -> (bool, bool) {
@@ -65,7 +73,9 @@ pub fn check_warp_status() -> (bool, bool) {
         return (true, false);
     };
     let txt = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-    let connected = txt.contains("connected") && !txt.contains("disconnected");
+    let connected = txt
+        .lines()
+        .any(|l| l.trim().ends_with("connected") && !l.contains("disconnected"));
     (true, connected)
 }
 
