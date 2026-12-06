@@ -4,6 +4,7 @@ mod auth;
 mod autostart;
 mod icons;
 mod installer;
+mod laliga;
 mod news;
 mod providers;
 mod render;
@@ -12,6 +13,7 @@ mod theme;
 mod updater;
 
 use chrono::{DateTime, Utc};
+use laliga::LaLigaStatus;
 use news::NewsItem;
 use providers::{AppConfig, DataSource, DockPosition, ThemeMode};
 use render::{BarHoverZone, D2dRenderer, DCompBarSurface, HitAction, HitBox};
@@ -63,6 +65,7 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_SYNC_DONE: u32 = WM_APP + 2;
 const WM_NEWS_DONE: u32 = WM_APP + 3;
 const WM_UPDATE_READY: u32 = WM_APP + 4;
+const WM_LALIGA_DONE: u32 = WM_APP + 5;
 
 const CMD_SETTINGS: usize = 1001;
 const CMD_SYNC: usize = 1002;
@@ -104,6 +107,9 @@ struct App {
     hits: Vec<HitBox>,
     last_sync_start: Instant,
     last_news_fetch: Instant,
+    last_laliga_fetch: Instant,
+    laliga_status: LaLigaStatus,
+    pending_laliga: Arc<Mutex<Option<LaLigaStatus>>>,
     news_queue: Vec<NewsItem>,
     pending_news: Arc<Mutex<Option<Vec<NewsItem>>>>,
     pending_sync: Arc<Mutex<Option<SyncResult>>>,
@@ -275,7 +281,8 @@ impl App {
         if self.config.dock_position == DockPosition::Taskbar {
             let dpi = window_dpi(self.bar_hwnd);
             let scale = (dpi / 96.0).max(1.0);
-            let (lw, lh, _, _) = self.renderer.measure_bar_layout(&self.config, self.current_news());
+            let (lw, lh, _, _, _) =
+                self.renderer.measure_bar_layout(&self.config, &self.laliga_status, self.current_news());
             let pw = (lw * scale).round().max(1.0) as i32;
             let ph = (lh * scale).round().max(1.0) as i32;
 
@@ -304,32 +311,40 @@ impl App {
             let light = self.is_light_bar();
             let zone = self.bar_hover_zone;
             let news = self.current_news().cloned();
+            let laliga = self.laliga_status.clone();
             if let Some(dcomp) = self.dcomp_bar.as_mut() {
                 let renderer = &self.renderer;
                 let config = &self.config;
                 dcomp.present(pw as u32, ph as u32, dpi, |rt| {
-                    renderer.draw_bar_pill_on(rt, config, news.as_ref(), light, zone, lw, lh);
+                    renderer.draw_bar_pill_on(rt, config, &laliga, news.as_ref(), light, zone, lw, lh);
                 });
             }
         } else {
             let dpi = window_dpi(self.notch_hwnd);
             let scale = (dpi / 96.0).max(1.0);
-            let (lw, lh, _, _) = self.renderer.measure_bar_layout(&self.config, None);
+            let (lw, lh, _, _, _) =
+                self.renderer.measure_bar_layout(&self.config, &self.laliga_status, None);
             let pw = (lw * scale).round() as i32;
             let (mon, _) = primary_monitor_rects(self.notch_hwnd);
             let x = mon.left + ((mon.right - mon.left - pw) / 2).max(0);
             let y = mon.top;
             let light = self.is_light_bar();
             let zone = self.bar_hover_zone;
+            let laliga = self.laliga_status.clone();
             self.renderer.present_layered(self.notch_hwnd, x, y, lw, lh, dpi, |r, w, h| {
-                r.draw_bar_pill(&self.config, None, light, zone, w, h);
+                r.draw_bar_pill(&self.config, &laliga, None, light, zone, w, h);
             });
         }
     }
 
     fn zone_at_bar_x(&self, lx: f32) -> BarHoverZone {
-        let (_, _, news_box, quota_w) =
-            self.renderer.measure_bar_layout(&self.config, self.current_news());
+        let (_, _, laliga_box, news_box, quota_w) =
+            self.renderer.measure_bar_layout(&self.config, &self.laliga_status, self.current_news());
+        if let Some((bx, bw)) = laliga_box {
+            if lx >= bx && lx <= bx + bw {
+                return BarHoverZone::LaLiga;
+            }
+        }
         if let Some((nx, nw)) = news_box {
             if lx >= nx && lx <= nx + nw {
                 return BarHoverZone::News;
@@ -340,6 +355,44 @@ impl App {
         } else {
             BarHoverZone::None
         }
+    }
+
+    fn trigger_laliga_fetch(&mut self) {
+        if !self.config.show_laliga {
+            return;
+        }
+        self.last_laliga_fetch = Instant::now();
+        let slot = self.pending_laliga.clone();
+        let target_hwnd = self.notch_hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let st = laliga::fetch_status();
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(st);
+            }
+            unsafe {
+                let _ = PostMessageW(HWND(target_hwnd as *mut _), WM_LALIGA_DONE, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    fn trigger_warp_action(&mut self, connect: bool) {
+        let slot = self.pending_laliga.clone();
+        let target_hwnd = self.notch_hwnd.0 as isize;
+        std::thread::spawn(move || {
+            if connect {
+                laliga::warp_connect();
+            } else {
+                laliga::warp_disconnect();
+            }
+            std::thread::sleep(Duration::from_millis(1600));
+            let st = laliga::fetch_status();
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(st);
+            }
+            unsafe {
+                let _ = PostMessageW(HWND(target_hwnd as *mut _), WM_LALIGA_DONE, WPARAM(0), LPARAM(0));
+            }
+        });
     }
 
     fn trigger_news_fetch(&mut self) {
@@ -636,6 +689,14 @@ impl App {
                 }
                 self.sync_visibility();
             }
+            HitAction::ToggleLaLiga => {
+                self.config.show_laliga = !self.config.show_laliga;
+                let _ = self.config.save(&self.config_path);
+                if self.config.show_laliga && !self.laliga_status.checked {
+                    self.trigger_laliga_fetch();
+                }
+                self.sync_visibility();
+            }
             HitAction::SetDock(pos) => {
                 if self.config.dock_position != pos {
                     self.config.dock_position = pos;
@@ -752,8 +813,16 @@ unsafe extern "system" fn bar_wnd_proc(
         WM_LBUTTONUP => {
             let (lx, _) = lparam_to_logical(hwnd, lparam);
             let open_url = with_app(|app| {
-                if app.zone_at_bar_x(lx) == BarHoverZone::News {
-                    return app.dismiss_current_news(true);
+                match app.zone_at_bar_x(lx) {
+                    BarHoverZone::News => return app.dismiss_current_news(true),
+                    BarHoverZone::LaLiga => {
+                        if app.laliga_status.warp_installed && !app.laliga_status.warp_connected {
+                            app.trigger_warp_action(true);
+                            return None;
+                        }
+                        return Some(laliga::WEB_URL.to_string());
+                    }
+                    _ => {}
                 }
                 if app.settings_open {
                     app.settings_open = false;
@@ -774,10 +843,18 @@ unsafe extern "system" fn bar_wnd_proc(
         WM_MBUTTONUP => {
             let (lx, _) = lparam_to_logical(hwnd, lparam);
             with_app(|app| {
-                if app.zone_at_bar_x(lx) == BarHoverZone::News {
-                    let _ = app.dismiss_current_news(false);
-                } else {
-                    app.trigger_sync();
+                match app.zone_at_bar_x(lx) {
+                    BarHoverZone::News => {
+                        let _ = app.dismiss_current_news(false);
+                    }
+                    BarHoverZone::LaLiga => {
+                        if app.laliga_status.warp_connected {
+                            app.trigger_warp_action(false);
+                        } else {
+                            app.trigger_laliga_fetch();
+                        }
+                    }
+                    _ => app.trigger_sync(),
                 }
             });
             LRESULT(0)
@@ -851,6 +928,17 @@ unsafe extern "system" fn bar_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_LALIGA_DONE => {
+            with_app(|app| {
+                let res = app.pending_laliga.lock().ok().and_then(|mut g| g.take());
+                if let Some(st) = res {
+                    app.laliga_status = st;
+                    app.paint_bar();
+                }
+                trim_working_set();
+            });
+            LRESULT(0)
+        }
         WM_UPDATE_READY => unsafe {
             PostQuitMessage(0);
             LRESULT(0)
@@ -899,6 +987,11 @@ unsafe extern "system" fn bar_wnd_proc(
                             && app.last_news_fetch.elapsed() >= Duration::from_secs(20 * 60)
                         {
                             app.trigger_news_fetch();
+                        }
+                        if app.config.show_laliga
+                            && app.last_laliga_fetch.elapsed() >= Duration::from_secs(3 * 60)
+                        {
+                            app.trigger_laliga_fetch();
                         }
                     });
                 }
@@ -1218,6 +1311,9 @@ fn main() {
         hits: Vec::new(),
         last_sync_start: Instant::now(),
         last_news_fetch: Instant::now(),
+        last_laliga_fetch: Instant::now(),
+        laliga_status: LaLigaStatus::default(),
+        pending_laliga: Arc::new(Mutex::new(None)),
         news_queue: Vec::new(),
         pending_news: Arc::new(Mutex::new(None)),
         pending_sync: Arc::new(Mutex::new(None)),
@@ -1229,6 +1325,7 @@ fn main() {
         app.sync_visibility();
         app.trigger_sync();
         app.trigger_news_fetch();
+        app.trigger_laliga_fetch();
     });
     trim_working_set();
 

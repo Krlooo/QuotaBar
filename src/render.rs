@@ -1,4 +1,5 @@
 use crate::icons::Rgba;
+use crate::laliga::LaLigaStatus;
 use crate::news::NewsItem;
 use crate::providers::{AppConfig, DataSource, DockPosition, NotchSize, Subscription, ThemeMode, UsageLevel};
 use crate::updater::UpdateNotice;
@@ -138,6 +139,7 @@ impl Palette {
 pub enum BarHoverZone {
     None,
     Quotas,
+    LaLiga,
     News,
 }
 
@@ -150,6 +152,7 @@ pub enum HitAction {
     SettingsDone,
     ToggleAutostart,
     ToggleNews,
+    ToggleLaLiga,
     SetDock(DockPosition),
     SetTheme(ThemeMode),
     SetSize(NotchSize),
@@ -709,6 +712,42 @@ impl D2dRenderer {
         }
     }
 
+    fn draw_shield_icon_on(&self, rt: &ID2D1RenderTarget, x: f32, y: f32, size: f32, color: Rgba, filled: bool) {
+        let s = size / 16.0;
+        let p = |vx: f32, vy: f32| D2D_POINT_2F { x: x + vx * s, y: y + vy * s };
+        let b = self.brush_on(rt, color);
+        unsafe {
+            if let Ok(geo) = self.factory.CreatePathGeometry() {
+                if let Ok(sink) = geo.Open() {
+                    sink.BeginFigure(
+                        p(8.0, 2.0),
+                        if filled { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW },
+                    );
+                    sink.AddLine(p(13.2, 4.2));
+                    sink.AddLine(p(13.2, 8.2));
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: p(13.2, 11.4),
+                        point2: p(10.8, 13.4),
+                        point3: p(8.0, 14.3),
+                    });
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: p(5.2, 13.4),
+                        point2: p(2.8, 11.4),
+                        point3: p(2.8, 8.2),
+                    });
+                    sink.AddLine(p(2.8, 4.2));
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    let _ = sink.Close();
+                    if filled {
+                        rt.FillGeometry(&geo, &b, None);
+                    } else {
+                        rt.DrawGeometry(&geo, &b, 1.45 * s, &self.stroke_round);
+                    }
+                }
+            }
+        }
+    }
+
     fn draw_pin_icon_on(&self, rt: &ID2D1RenderTarget, x: f32, y: f32, size: f32, color: Rgba) {
         let s = size / 16.0;
         let p = |vx: f32, vy: f32| D2D_POINT_2F { x: x + vx * s, y: y + vy * s };
@@ -900,11 +939,24 @@ impl D2dRenderer {
         }
     }
 
+    fn laliga_label(st: &LaLigaStatus) -> &'static str {
+        if !st.checked {
+            "..."
+        } else if st.blocked {
+            if st.warp_connected { "WARP ✓" } else { "Bloqueo" }
+        } else if st.warp_connected {
+            "WARP"
+        } else {
+            "Libre"
+        }
+    }
+
     pub fn measure_bar_layout(
         &self,
         config: &AppConfig,
+        laliga: &LaLigaStatus,
         news: Option<&NewsItem>,
-    ) -> (f32, f32, Option<(f32, f32)>, f32) {
+    ) -> (f32, f32, Option<(f32, f32)>, Option<(f32, f32)>, f32) {
         let (fmt, icon_sz, item_gap, row_gap, pad_x, h) = match config.notch_size {
             NotchSize::Small => (&self.fmt_compact_sm, 12.0, 5.0, 10.0, 10.0, 32.0),
             NotchSize::Medium => (&self.fmt_compact_md, 14.0, 6.0, 12.0, 11.0, 36.0),
@@ -926,38 +978,53 @@ impl D2dRenderer {
         }
         quota_w = quota_w.ceil().max(80.0);
 
+        let mut cursor_x = quota_w;
+        let mut laliga_box = None;
+        if config.dock_position == DockPosition::Taskbar && config.show_laliga {
+            let lx = cursor_x + 8.0;
+            let lbl = Self::laliga_label(laliga);
+            let tw = self.measure_text_width(lbl, &self.fmt_news);
+            let lw = (9.0 + icon_sz + 5.0 + tw + 9.0).ceil();
+            laliga_box = Some((lx, lw));
+            cursor_x = lx + lw;
+        }
+
+        let mut news_box = None;
         if config.dock_position == DockPosition::Taskbar && config.show_news {
             if let Some(item) = news {
-                let news_x = quota_w + 8.0;
+                let news_x = cursor_x + 8.0;
                 let age_w = self.measure_text_width(&item.age_short, &self.fmt_meta);
-                let max_title_w = 230.0;
+                let max_title_w = 210.0;
                 let title_w = self
                     .measure_text_width(&item.title, &self.fmt_news)
                     .min(max_title_w);
                 let news_w = (10.0 + title_w + 8.0 + age_w + 10.0).ceil();
-                return (news_x + news_w, h, Some((news_x, news_w)), quota_w);
+                news_box = Some((news_x, news_w));
+                cursor_x = news_x + news_w;
             }
         }
 
-        (quota_w, h, None, quota_w)
+        (cursor_x, h, laliga_box, news_box, quota_w)
     }
 
     pub fn draw_bar_pill(
         &self,
         config: &AppConfig,
+        laliga: &LaLigaStatus,
         news: Option<&NewsItem>,
         light_bar: bool,
         hover_zone: BarHoverZone,
         w: f32,
         h: f32,
     ) {
-        self.draw_bar_pill_on(&self.rt, config, news, light_bar, hover_zone, w, h);
+        self.draw_bar_pill_on(&self.rt, config, laliga, news, light_bar, hover_zone, w, h);
     }
 
     pub fn draw_bar_pill_on(
         &self,
         rt: &ID2D1RenderTarget,
         config: &AppConfig,
+        laliga: &LaLigaStatus,
         news: Option<&NewsItem>,
         light_bar: bool,
         hover_zone: BarHoverZone,
@@ -970,7 +1037,8 @@ impl D2dRenderer {
             NotchSize::Medium => (&self.fmt_compact_md, 14.0, 6.0, 12.0, 12.0, 11.0),
             NotchSize::Large => (&self.fmt_compact_lg, 16.0, 7.0, 14.0, 14.0, 12.0),
         };
-        let (_, _, news_box, quota_w) = self.measure_bar_layout(config, news);
+        let (_, _, laliga_box, news_box, quota_w) =
+            self.measure_bar_layout(config, laliga, news);
 
         let hover_bg = if light_bar {
             Rgba::new(0.0, 0.0, 0.0, 0.06)
@@ -1042,8 +1110,48 @@ impl D2dRenderer {
             cx += tw;
         }
 
+        // LaLiga block detector + 1-click Cloudflare WARP pill
+        if let Some((lx, lw)) = laliga_box {
+            self.fill_rect_on(rt, lx - 4.0, (h - div_h) * 0.5, 1.0, div_h, div_col);
+            self.fill_rounded_on(
+                rt,
+                lx,
+                0.0,
+                lw,
+                h,
+                6.0,
+                if hover_zone == BarHoverZone::LaLiga {
+                    hover_bg
+                } else {
+                    Rgba::new(0.0, 0.0, 0.0, 0.005)
+                },
+            );
+            let (shield_col, txt_col, filled) = if !laliga.checked {
+                (Rgba::hex(0x888894, 0.8), Rgba::hex(0x888894, 0.8), false)
+            } else if laliga.blocked {
+                if laliga.warp_connected {
+                    (Rgba::hex(0xF6821F, 1.0), fg_base, true)
+                } else {
+                    (CRITICAL, WARNING, true)
+                }
+            } else if laliga.warp_connected {
+                (Rgba::hex(0xF6821F, 0.9), fg_base, false)
+            } else {
+                let muted = if light_bar {
+                    Rgba::hex(0x464652, 0.88)
+                } else {
+                    Rgba::hex(0xB4B4C2, 0.84)
+                };
+                (HEALTHY, muted, false)
+            };
+            self.draw_shield_icon_on(rt, lx + 9.0, (h - icon_sz) * 0.5, icon_sz, shield_col, filled);
+            let lbl = Self::laliga_label(laliga);
+            let tw = self.measure_text_width(lbl, &self.fmt_news);
+            self.draw_text_on(rt, lbl, &self.fmt_news, lx + 9.0 + icon_sz + 5.0, 0.0, tw + 4.0, h, txt_col);
+        }
+
         if let (Some((nx, nw)), Some(item)) = (news_box, news) {
-            self.fill_rect_on(rt, quota_w + 4.0, (h - div_h) * 0.5, 1.0, div_h, div_col);
+            self.fill_rect_on(rt, nx - 4.0, (h - div_h) * 0.5, 1.0, div_h, div_col);
             self.fill_rounded_on(
                 rt,
                 nx,
@@ -1211,8 +1319,8 @@ impl D2dRenderer {
         if settings_open {
             let prov_count = config.subscriptions.len() as f32;
             let err_h = if has_err { 24.0 } else { 0.0 };
-            // Header(44) + General(208) + Providers(42 + 30*N) + Footer(38)
-            44.0 + 1.0 + 208.0 + 1.0 + 42.0 + prov_count * 30.0 + err_h + 1.0 + 38.0
+            // Header(44) + General(238) + Providers(42 + 30*N) + Footer(38)
+            44.0 + 1.0 + 238.0 + 1.0 + 42.0 + prov_count * 30.0 + err_h + 1.0 + 38.0
         } else {
             let enabled = config.subscriptions.iter().filter(|s| s.enabled).count().max(1) as f32;
             // Each provider section: 90px + 1px divider, plus 40px footer
@@ -1552,6 +1660,10 @@ impl D2dRenderer {
 
         self.draw_text_on(rt, "Noticias en barra", &self.fmt_label, 16.0, y, 160.0, 24.0, pal.text_primary);
         self.draw_toggle_on(rt, w - 50.0, y + 3.0, config.show_news, pal, HitAction::ToggleNews, hits);
+        y += 30.0;
+
+        self.draw_text_on(rt, "Bloqueos LaLiga / WARP", &self.fmt_label, 16.0, y, 175.0, 24.0, pal.text_primary);
+        self.draw_toggle_on(rt, w - 50.0, y + 3.0, config.show_laliga, pal, HitAction::ToggleLaLiga, hits);
         y += 30.0;
 
         self.draw_text_on(rt, "Posición", &self.fmt_label, 16.0, y, 120.0, 24.0, pal.text_primary);
