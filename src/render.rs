@@ -1038,16 +1038,6 @@ impl D2dRenderer {
         quota_w = quota_w.ceil().max(80.0);
 
         let mut cursor_x = quota_w;
-        let mut laliga_box = None;
-        if config.dock_position == DockPosition::Taskbar && config.show_laliga {
-            let lx = cursor_x + 8.0;
-            let lbl = Self::laliga_label(laliga);
-            let tw = self.measure_text_width(lbl, &self.fmt_news);
-            let lw = (9.0 + icon_sz + 5.0 + tw + 9.0).ceil();
-            laliga_box = Some((lx, lw));
-            cursor_x = lx + lw;
-        }
-
         let mut local_llm_box = None;
         if config.dock_position == DockPosition::Taskbar && config.show_local_llm && local_llm.active {
             let mx = cursor_x + 8.0;
@@ -1071,6 +1061,16 @@ impl D2dRenderer {
                 news_box = Some((news_x, news_w));
                 cursor_x = news_x + news_w;
             }
+        }
+
+        let mut laliga_box = None;
+        if config.dock_position == DockPosition::Taskbar && config.show_laliga {
+            let lx = cursor_x + 8.0;
+            let lbl = Self::laliga_label(laliga);
+            let tw = self.measure_text_width(lbl, &self.fmt_news);
+            let lw = (9.0 + icon_sz + 5.0 + tw + 9.0).ceil();
+            laliga_box = Some((lx, lw));
+            cursor_x = lx + lw;
         }
 
         BarLayout {
