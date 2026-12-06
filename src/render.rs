@@ -1,6 +1,7 @@
 use crate::icons::Rgba;
 use crate::news::NewsItem;
 use crate::providers::{AppConfig, DataSource, DockPosition, NotchSize, Subscription, ThemeMode, UsageLevel};
+use crate::updater::UpdateNotice;
 use chrono::{DateTime, Local, Utc};
 use windows::Win32::Foundation::{HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -37,9 +38,10 @@ use windows::core::Interface;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
+    IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
@@ -153,6 +155,7 @@ pub enum HitAction {
     SetInterval(u64),
     ToggleSub(String),
     Login(String),
+    DismissUpdate,
 }
 
 #[derive(Debug, Clone)]
@@ -327,6 +330,7 @@ pub struct D2dRenderer {
     fmt_section: IDWriteTextFormat,
     fmt_label: IDWriteTextFormat,
     fmt_news: IDWriteTextFormat,
+    fmt_notes: IDWriteTextFormat,
     fmt_btn: IDWriteTextFormat,
 }
 
@@ -396,6 +400,10 @@ impl D2dRenderer {
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
 
+            let fmt_notes = make_format(&dwrite, 11.5, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING);
+            let _ = fmt_notes.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _ = fmt_notes.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+
             Ok(Self {
                 factory,
                 rt,
@@ -410,6 +418,7 @@ impl D2dRenderer {
                 fmt_section: make_format(&dwrite, 10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING),
                 fmt_label: make_format(&dwrite, 12.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING),
                 fmt_news: make_format(&dwrite, 11.5, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING),
+                fmt_notes,
                 fmt_btn: make_format(&dwrite, 10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER),
                 dwrite,
                 stroke_round,
@@ -1069,7 +1078,17 @@ impl D2dRenderer {
         }
     }
 
-    pub fn flyout_height(&self, config: &AppConfig, settings_open: bool, has_err: bool) -> f32 {
+    pub fn flyout_height(
+        &self,
+        config: &AppConfig,
+        settings_open: bool,
+        has_err: bool,
+        update_bubble: Option<&UpdateNotice>,
+    ) -> f32 {
+        if update_bubble.is_some() {
+            // Speech bubble card (126px) + 8px downward pointer tail
+            return 134.0;
+        }
         if settings_open {
             let prov_count = config.subscriptions.len() as f32;
             let err_h = if has_err { 24.0 } else { 0.0 };
@@ -1080,6 +1099,86 @@ impl D2dRenderer {
             // Each provider section: 90px + 1px divider, plus 40px footer
             enabled * 90.0 + (enabled - 1.0) + 1.0 + 40.0
         }
+    }
+
+    pub fn draw_update_bubble(
+        &self,
+        config: &AppConfig,
+        notice: &UpdateNotice,
+        light_apps: bool,
+        hover_pt: Option<(f32, f32)>,
+        w: f32,
+        h: f32,
+    ) -> Vec<HitBox> {
+        let mut hits = Vec::new();
+        let pal = Palette::resolve(config.dock_position, light_apps);
+        let tail_h = 8.0;
+        let card_h = h - tail_h;
+
+        // Main rounded speech bubble card
+        self.fill_rounded(0.0, 0.0, w, card_h, 12.0, pal.surface);
+        self.stroke_rounded(0.0, 0.0, w, card_h, 12.0, 1.0, pal.border);
+
+        // Crisp downward speech-bubble pointer pointing at QuotaBar on the taskbar
+        unsafe {
+            if let Ok(geo) = self.factory.CreatePathGeometry() {
+                if let Ok(sink) = geo.Open() {
+                    let tx = 44.0;
+                    sink.BeginFigure(D2D_POINT_2F { x: tx - 8.0, y: card_h - 1.0 }, D2D1_FIGURE_BEGIN_FILLED);
+                    sink.AddLine(D2D_POINT_2F { x: tx + 8.0, y: card_h - 1.0 });
+                    sink.AddLine(D2D_POINT_2F { x: tx, y: card_h + tail_h - 1.0 });
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    let _ = sink.Close();
+                    let b = self.brush(pal.surface);
+                    self.rt.FillGeometry(&geo, &b, None);
+                    let border_b = self.brush(pal.border);
+                    self.rt.DrawLine(
+                        D2D_POINT_2F { x: tx - 8.0, y: card_h },
+                        D2D_POINT_2F { x: tx, y: card_h + tail_h - 1.0 },
+                        &border_b,
+                        1.0,
+                        &self.stroke_round,
+                    );
+                    self.rt.DrawLine(
+                        D2D_POINT_2F { x: tx, y: card_h + tail_h - 1.0 },
+                        D2D_POINT_2F { x: tx + 8.0, y: card_h },
+                        &border_b,
+                        1.0,
+                        &self.stroke_round,
+                    );
+                }
+            }
+        }
+
+        // Header: subtle dot + "Actualizado a vX.Y.Z" + "Entendido" button
+        self.fill_rounded(16.0, 18.0, 8.0, 8.0, 4.0, pal.toggle_on);
+        let title = format!("Actualizado a v{}", notice.version);
+        self.draw_text(&title, &self.fmt_name, 30.0, 10.0, 195.0, 24.0, pal.text_primary);
+
+        let ok_hb = HitBox {
+            x: w - 82.0,
+            y: 11.0,
+            w: 68.0,
+            h: 22.0,
+            action: HitAction::DismissUpdate,
+        };
+        let ok_hov = hover_pt.is_some_and(|(hx, hy)| ok_hb.contains(hx, hy));
+        self.fill_rounded(
+            ok_hb.x,
+            ok_hb.y,
+            ok_hb.w,
+            ok_hb.h,
+            6.0,
+            if ok_hov { pal.btn_hover } else { pal.btn_bg },
+        );
+        self.draw_text("Entendido", &self.fmt_btn, ok_hb.x, ok_hb.y, ok_hb.w, ok_hb.h, pal.text_primary);
+        hits.push(ok_hb);
+
+        // Divider + wrapped changelog notes
+        self.fill_rect(1.0, 42.0, w - 2.0, 1.0, pal.divider);
+        self.draw_text(&notice.notes, &self.fmt_notes, 16.0, 52.0, w - 32.0, card_h - 62.0, pal.text_muted);
+
+        hits
     }
 
     pub fn draw_flyout(

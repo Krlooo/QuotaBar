@@ -35,8 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
@@ -93,6 +92,7 @@ struct App {
     pinned: bool,
     settings_open: bool,
     syncing: bool,
+    update_notice: Option<updater::UpdateNotice>,
     settings_error: Option<String>,
     hover_pt: Option<(f32, f32)>,
     hits: Vec<HitBox>,
@@ -190,11 +190,19 @@ impl App {
         }
     }
 
+    fn is_showing_update_bubble(&self) -> bool {
+        self.update_notice.is_some()
+            && !self.settings_open
+            && !self.pinned
+            && self.bar_hover_zone != BarHoverZone::Quotas
+    }
+
     fn is_flyout_open(&self) -> bool {
         self.bar_hover_zone == BarHoverZone::Quotas
             || self.flyout_hovered
             || self.pinned
             || self.settings_open
+            || self.update_notice.is_some()
     }
 
     fn paint_bar(&mut self) {
@@ -302,21 +310,28 @@ impl App {
     fn paint_flyout(&mut self) {
         let (x, y, lw, lh, dpi) = self.flyout_geometry();
         let light = self.is_light_apps();
+        let show_bubble = self.is_showing_update_bubble();
         let mut new_hits = Vec::new();
         self.renderer.present_layered(self.flyout_hwnd, x, y, lw, lh, dpi, |r, w, h| {
-            new_hits = r.draw_flyout(
-                &self.config,
-                self.now,
-                light,
-                self.pinned,
-                self.syncing,
-                self.settings_open,
-                self.autostart,
-                self.settings_error.as_deref(),
-                self.hover_pt,
-                w,
-                h,
-            );
+            if show_bubble {
+                if let Some(notice) = self.update_notice.as_ref() {
+                    new_hits = r.draw_update_bubble(&self.config, notice, light, self.hover_pt, w, h);
+                }
+            } else {
+                new_hits = r.draw_flyout(
+                    &self.config,
+                    self.now,
+                    light,
+                    self.pinned,
+                    self.syncing,
+                    self.settings_open,
+                    self.autostart,
+                    self.settings_error.as_deref(),
+                    self.hover_pt,
+                    w,
+                    h,
+                );
+            }
         });
         self.hits = new_hits;
     }
@@ -325,9 +340,17 @@ impl App {
         let dpi = window_dpi(self.flyout_hwnd);
         let scale = (dpi / 96.0).max(1.0);
         let lw = FLYOUT_W;
-        let lh = self
-            .renderer
-            .flyout_height(&self.config, self.settings_open, self.settings_error.is_some());
+        let bubble = if self.is_showing_update_bubble() {
+            self.update_notice.as_ref()
+        } else {
+            None
+        };
+        let lh = self.renderer.flyout_height(
+            &self.config,
+            self.settings_open,
+            self.settings_error.is_some(),
+            bubble,
+        );
         let pw = (lw * scale).round() as i32;
         let ph = (lh * scale).round() as i32;
 
@@ -553,6 +576,11 @@ impl App {
                 self.sync_visibility();
             }
             HitAction::Login(id) => self.trigger_login(&id),
+            HitAction::DismissUpdate => {
+                self.update_notice = None;
+                self.flyout_hovered = false;
+                self.sync_visibility();
+            }
         }
     }
 }
@@ -932,26 +960,6 @@ fn register_tray(hwnd: HWND, hicon: Option<HICON>) {
     }
 }
 
-fn show_tray_balloon(hwnd: HWND, title: &str, body: &str) {
-    let mut nid = NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: 1,
-        uFlags: NIF_INFO,
-        dwInfoFlags: NIIF_INFO,
-        ..Default::default()
-    };
-    for (i, ch) in title.encode_utf16().take(63).enumerate() {
-        nid.szInfoTitle[i] = ch;
-    }
-    for (i, ch) in body.encode_utf16().take(255).enumerate() {
-        nid.szInfo[i] = ch;
-    }
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-    }
-}
-
 fn unregister_tray(hwnd: HWND) {
     let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -1085,10 +1093,7 @@ fn main() {
     let tray_icon = icons::create_tray_hicon();
     register_tray(notch_hwnd, tray_icon);
 
-    if let Some(notice) = updater::take_update_notice() {
-        let title = format!("QuotaBar actualizado a v{}", notice.version);
-        show_tray_balloon(notch_hwnd, &title, &notice.notes);
-    }
+    let update_notice = updater::take_update_notice();
 
     let (config, config_path) = AppConfig::load_or_create();
     let app = App {
@@ -1108,6 +1113,7 @@ fn main() {
         pinned: false,
         settings_open: false,
         syncing: false,
+        update_notice,
         settings_error: None,
         hover_pt: None,
         hits: Vec::new(),
