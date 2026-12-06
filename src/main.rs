@@ -251,6 +251,9 @@ impl App {
     }
 
     fn is_light_bar(&self) -> bool {
+        if self.config.dock_position == DockPosition::Taskbar {
+            return self.sys_theme.taskbar_light;
+        }
         match self.config.theme_mode {
             ThemeMode::Auto => self.sys_theme.taskbar_light,
             ThemeMode::Dark => false,
