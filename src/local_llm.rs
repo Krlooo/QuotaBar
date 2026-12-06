@@ -119,6 +119,54 @@ impl Default for LocalLlmTracker {
 }
 
 #[derive(Deserialize)]
+struct StrataMetricsResp {
+    engine: StrataEngine,
+    live: StrataLive,
+    #[serde(default)]
+    requests: Vec<StrataRequest>,
+}
+
+#[derive(Deserialize)]
+struct StrataEngine {
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    max_context: u64,
+    #[serde(default)]
+    context: u64,
+}
+
+#[derive(Deserialize)]
+struct StrataLive {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    prompt_tokens: Option<u64>,
+    #[serde(default)]
+    prompt_read: Option<u64>,
+    #[serde(default)]
+    generated: Option<u64>,
+    #[serde(default)]
+    tok_s: Option<f32>,
+    #[serde(default)]
+    tok_s_mean: Option<f32>,
+    #[serde(default)]
+    prefill_tok_s_mean: Option<f32>,
+}
+
+#[derive(Deserialize)]
+struct StrataRequest {
+    #[serde(default)]
+    prompt_tokens: Option<u64>,
+    #[serde(default)]
+    generated: Option<u64>,
+    #[serde(default)]
+    decode_tok_s: Option<f32>,
+    #[serde(default)]
+    prefill_tok_s: Option<f32>,
+}
+
+#[derive(Deserialize)]
 struct LlamaModelsResp {
     #[serde(default)]
     data: Vec<LlamaModelData>,
@@ -249,8 +297,8 @@ fn fetch_nvidia_gpu() -> Option<GpuStats> {
         name,
         vram_used_mb: parts[1].parse().unwrap_or(0.0),
         vram_total_mb: parts[2].parse().unwrap_or(0.0),
-        util_pct: parts[3].parse().unwrap_or(0),
-        temp_c: parts[4].parse().unwrap_or(0),
+        util_pct: parts[3].parse::<f32>().unwrap_or(0.0).round() as u32,
+        temp_c: parts[4].parse::<f32>().unwrap_or(0.0).round() as u32,
         power_w: parts[5].parse().unwrap_or(0.0),
     })
 }
@@ -271,6 +319,10 @@ impl LocalLlmTracker {
     pub fn poll(&mut self) -> LocalLlmStatus {
         let agent = make_agent();
 
+        if let Some(mut st) = self.poll_polystrata(&agent) {
+            st.gpu = self.gpu_stats();
+            return st;
+        }
         if let Some(mut st) = self.poll_llama_server(&agent) {
             st.gpu = self.gpu_stats();
             return st;
@@ -290,6 +342,70 @@ impl LocalLlmTracker {
         self.last_task_id = None;
         self.last_sample_at = None;
         LocalLlmStatus::default()
+    }
+
+    fn poll_polystrata(&mut self, agent: &ureq::Agent) -> Option<LocalLlmStatus> {
+        let mut resp = agent.get("http://127.0.0.1:8080/metrics").call().ok()?;
+        if resp.status().as_u16() >= 400 {
+            return None;
+        }
+        let body = resp.body_mut().read_to_string().ok()?;
+        let parsed: StrataMetricsResp = serde_json::from_str(&body).ok()?;
+        if parsed.engine.model.is_empty() || parsed.live.state == "unloaded" {
+            return None;
+        }
+
+        let phase = match parsed.live.state.as_str() {
+            "generating" => LocalLlmPhase::Generating,
+            "reading" => LocalLlmPhase::Prefill,
+            _ => LocalLlmPhase::Idle,
+        };
+        let last_req = parsed.requests.first();
+
+        if let Some(t) = parsed.live.tok_s.or(parsed.live.tok_s_mean) {
+            self.ema_gen_tps = Some(t);
+        } else if let Some(t) = last_req.and_then(|r| r.decode_tok_s) {
+            self.ema_gen_tps = Some(t);
+        }
+
+        if let Some(pp) = parsed.live.prefill_tok_s_mean {
+            self.ema_prompt_tps = Some(pp);
+        } else if let Some(pp) = last_req.and_then(|r| r.prefill_tok_s) {
+            self.ema_prompt_tps = Some(pp);
+        }
+
+        let decoded_tokens = parsed
+            .live
+            .generated
+            .or_else(|| last_req.and_then(|r| r.generated))
+            .unwrap_or(0);
+        let prompt_used = parsed
+            .live
+            .prompt_tokens
+            .or(parsed.live.prompt_read)
+            .or_else(|| last_req.and_then(|r| r.prompt_tokens))
+            .unwrap_or(0);
+        let ctx_used = prompt_used + decoded_tokens;
+        let ctx_max = if parsed.engine.max_context > 0 {
+            parsed.engine.max_context
+        } else {
+            parsed.engine.context
+        };
+
+        Some(LocalLlmStatus {
+            active: true,
+            backend: "PolyStrata".into(),
+            model_name: parsed.engine.model,
+            quant: String::new(),
+            model_size_gb: None,
+            phase,
+            gen_tps: self.ema_gen_tps,
+            prompt_tps: self.ema_prompt_tps,
+            ctx_used,
+            ctx_max,
+            decoded_tokens,
+            gpu: None,
+        })
     }
 
     fn poll_llama_server(&mut self, agent: &ureq::Agent) -> Option<LocalLlmStatus> {
