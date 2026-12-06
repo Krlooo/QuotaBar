@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/banner.jpg" alt="QuotaBar — Native Windows 11 AI Quota Monitor" width="100%" />
+  <img src="docs/banner.jpg" alt="QuotaBar - Native AI Quota Monitor" width="100%" />
 </p>
 
 <h1 align="center">QuotaBar</h1>
 
 <p align="center">
-  <strong>Ultra-lightweight native taskbar &amp; notch monitor for AI quotas (~1.6 MB RAM) — modular by provider, built in Rust.</strong>
+  <strong>Ultra-lightweight native taskbar &amp; notch monitor for AI quotas (~1.6 MB RAM). Modular by provider, built in Rust.</strong>
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
 **QuotaBar** embeds live AI usage quotas directly into your desktop taskbar (or top notch) with zero Electron, zero WebView, and zero GPU bloat.
 
 - **Today:** Native **Windows 10 / 11** backend (Win32 + Direct2D + DirectComposition) with **Claude**, **Gemini / Antigravity**, and **custom local JSON** sources out of the box.
-- **Modular core:** Provider sync, config, and auto-update logic are platform-agnostic Rust — designed to expand across **more AI providers** (OpenAI/Codex, Cursor, Copilot, OpenRouter, Ollama) and **macOS / Linux** native frontends.
+- **Modular core:** Provider sync, config, and auto-update logic are platform-agnostic Rust, designed to expand across **more AI providers** (OpenAI/Codex, Cursor, Copilot, OpenRouter, Ollama) and **macOS / Linux** native frontends.
 
 ## Quick Install
 
@@ -42,7 +42,7 @@
 | Feature | Implementation |
 | :--- | :--- |
 | **Ultra-low footprint** | **~1.6 MB** active RAM, **~2 MB** single `.exe`, 0% idle CPU. |
-| **True taskbar integration** | Embedded as a `WS_CHILD` of `Shell_TrayWnd` via **DirectComposition + WARP** — never disappears behind the Start Menu and auto-hides in fullscreen. |
+| **True taskbar integration** | Embedded as a `WS_CHILD` of `Shell_TrayWnd` via **DirectComposition + WARP**. Never disappears behind the Start Menu and auto-hides in fullscreen. |
 | **Windows 11 Fluent UI** | Solid Quick Settings-style flyout with **auto Light/Dark theme** tracking (`SystemUsesLightTheme` &amp; `AppsUseLightTheme`). |
 | **Silent auto-updates** | Checks GitHub Releases in the background, updates automatically, and shows a native Windows balloon summarizing what's new. |
 | **Zero-friction setup** | Reads existing authenticated **Claude Code** (`~/.claude/.credentials.json`) and **Antigravity** (`agy usage --json`) sessions with zero extra quota spent. |
@@ -69,7 +69,7 @@ flowchart LR
 | **Claude (5h &amp; 7d)** | Supported | Reads local authenticated Claude Code session (`~/.claude/.credentials.json`). |
 | **Gemini / Antigravity** | Supported | Reads live quota via `agy usage --json`. |
 | **Custom JSON source** | Supported | Point `DataSource::LocalFile` in `config.json` to any script or local quota file. |
-| **OpenAI / Cursor / Copilot / Ollama** | Planned | Modular `DataSource` enum in `src/providers.rs` &amp; `src/sync.rs` — PRs welcome. |
+| **OpenAI / Cursor / Copilot / Ollama** | Planned | Modular `DataSource` enum in `src/providers.rs` &amp; `src/sync.rs`. PRs welcome. |
 | **Windows 10 / 11** | Supported | Native Win32 + Direct2D + DirectComposition (`WS_CHILD` in taskbar). |
 | **macOS &amp; Linux** | Planned | Core modules (`providers`, `sync`, `updater`) are already cross-platform; native menu bar / Wayland frontends next. |
 
