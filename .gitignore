@@ -1,0 +1,6 @@
+/target
+*.pdb
+*.new.exe
+status-notch.config.json
+.DS_Store
+Thumbs.db

@@ -1,0 +1,58 @@
+name: Release on main
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version from Cargo.toml
+        id: meta
+        shell: pwsh
+        run: |
+          $line = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $ver = $line.Matches[0].Groups[1].Value
+          $tag = "v$ver"
+          $exists = git tag -l $tag
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "exists=$([bool]$exists)" >> $env:GITHUB_OUTPUT
+
+      - name: Setup Rust toolchain
+        if: steps.meta.outputs.exists != 'True'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        if: steps.meta.outputs.exists != 'True'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        if: steps.meta.outputs.exists != 'True'
+        shell: pwsh
+        run: |
+          cargo build --release --locked
+          $hash = (Get-FileHash target\release\quotabar.exe -Algorithm SHA256).Hash
+          "$hash  quotabar.exe" | Out-File -Encoding ascii target\release\SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        if: steps.meta.outputs.exists != 'True'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: QuotaBar ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            target/release/quotabar.exe
+            target/release/SHA256SUMS.txt

@@ -1,0 +1,1153 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod auth;
+mod autostart;
+mod icons;
+mod installer;
+mod news;
+mod providers;
+mod render;
+mod sync;
+mod theme;
+mod updater;
+
+use chrono::{DateTime, Utc};
+use news::NewsItem;
+use providers::{AppConfig, DataSource, DockPosition, ThemeMode};
+use render::{BarHoverZone, D2dRenderer, DCompBarSurface, HitAction, HitBox};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
+    POINT, RECT, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetMessageW,
+    GetParent, GetWindowRect, HICON, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsWindowVisible,
+    KillTimer, LoadCursorW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetParent, SetTimer, SetWindowPos, ShowWindow,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND,
+    WM_DESTROY, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER,
+    WNDCLASSW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+use windows::core::{PCWSTR, w};
+
+const FLYOUT_W: f32 = 332.0;
+const TASKBAR_INSET: f32 = 10.0;
+
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_SYNC_DONE: u32 = WM_APP + 2;
+const WM_NEWS_DONE: u32 = WM_APP + 3;
+const WM_UPDATE_READY: u32 = WM_APP + 4;
+
+const CMD_SETTINGS: usize = 1001;
+const CMD_SYNC: usize = 1002;
+const CMD_QUIT: usize = 1003;
+
+const TIMER_ZORDER: usize = 1;
+const TIMER_HOVER_CLOSE: usize = 2;
+const TIMER_THEME: usize = 3;
+const TIMER_TICK: usize = 4;
+const TIMER_UPDATE_INIT: usize = 5;
+const TIMER_UPDATE_PERIODIC: usize = 6;
+
+struct SyncResult {
+    config: AppConfig,
+    now: DateTime<Utc>,
+}
+
+struct App {
+    renderer: D2dRenderer,
+    dcomp_bar: Option<DCompBarSurface>,
+    bar_hwnd: HWND,
+    notch_hwnd: HWND,
+    flyout_hwnd: HWND,
+    tray_icon: Option<HICON>,
+    config: AppConfig,
+    config_path: PathBuf,
+    now: DateTime<Utc>,
+    sys_theme: theme::SystemTheme,
+    autostart: bool,
+    bar_hover_zone: BarHoverZone,
+    flyout_hovered: bool,
+    pinned: bool,
+    settings_open: bool,
+    syncing: bool,
+    settings_error: Option<String>,
+    hover_pt: Option<(f32, f32)>,
+    hits: Vec<HitBox>,
+    last_sync_start: Instant,
+    last_news_fetch: Instant,
+    news_queue: Vec<NewsItem>,
+    pending_news: Arc<Mutex<Option<Vec<NewsItem>>>>,
+    pending_sync: Arc<Mutex<Option<SyncResult>>>,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+fn trim_working_set() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetProcessWorkingSetSize(process: HANDLE, min: usize, max: usize) -> i32;
+    }
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+fn find_shell_tray() -> Option<HWND> {
+    unsafe {
+        let hwnd = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).ok()?;
+        if hwnd.0.is_null() { None } else { Some(hwnd) }
+    }
+}
+
+fn window_dpi(hwnd: HWND) -> f32 {
+    unsafe {
+        let d = GetDpiForWindow(hwnd);
+        if d == 0 { 96.0 } else { d as f32 }
+    }
+}
+
+fn primary_monitor_rects(hwnd: HWND) -> (RECT, RECT) {
+    unsafe {
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return (mi.rcMonitor, mi.rcWork);
+        }
+    }
+    let fallback = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+    (fallback, fallback)
+}
+
+fn tray_rect(fallback_hwnd: HWND) -> RECT {
+    unsafe {
+        if let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
+            if !tray.0.is_null() {
+                let mut rc = RECT::default();
+                if GetWindowRect(tray, &mut rc).is_ok() && rc.right > rc.left && rc.bottom > rc.top {
+                    return rc;
+                }
+            }
+        }
+    }
+    let (mon, _) = primary_monitor_rects(fallback_hwnd);
+    RECT { left: mon.left, top: mon.bottom - 48, right: mon.right, bottom: mon.bottom }
+}
+
+impl App {
+    fn is_light_apps(&self) -> bool {
+        match self.config.theme_mode {
+            ThemeMode::Auto => self.sys_theme.apps_light,
+            ThemeMode::Dark => false,
+            ThemeMode::Light => true,
+        }
+    }
+
+    fn is_light_bar(&self) -> bool {
+        match self.config.theme_mode {
+            ThemeMode::Auto => self.sys_theme.taskbar_light,
+            ThemeMode::Dark => false,
+            ThemeMode::Light => true,
+        }
+    }
+
+    fn current_news(&self) -> Option<&NewsItem> {
+        if self.config.show_news {
+            self.news_queue.first()
+        } else {
+            None
+        }
+    }
+
+    fn is_flyout_open(&self) -> bool {
+        self.bar_hover_zone == BarHoverZone::Quotas
+            || self.flyout_hovered
+            || self.pinned
+            || self.settings_open
+    }
+
+    fn paint_bar(&mut self) {
+        if self.config.dock_position == DockPosition::Taskbar {
+            let dpi = window_dpi(self.bar_hwnd);
+            let scale = (dpi / 96.0).max(1.0);
+            let (lw, lh, _, _) = self.renderer.measure_bar_layout(&self.config, self.current_news());
+            let pw = (lw * scale).round().max(1.0) as i32;
+            let ph = (lh * scale).round().max(1.0) as i32;
+
+            if let Some(tray) = find_shell_tray() {
+                unsafe {
+                    if GetParent(self.bar_hwnd).unwrap_or_default() != tray {
+                        let _ = SetParent(self.bar_hwnd, tray);
+                    }
+                    let mut crc = RECT::default();
+                    let _ = GetClientRect(tray, &mut crc);
+                    let tray_h = (crc.bottom - crc.top).max(ph);
+                    let x = (TASKBAR_INSET * scale).round() as i32;
+                    let y = ((tray_h - ph) / 2).max(0);
+                    let _ = SetWindowPos(
+                        self.bar_hwnd,
+                        HWND_TOP,
+                        x,
+                        y,
+                        pw,
+                        ph,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+            }
+
+            let light = self.is_light_bar();
+            let zone = self.bar_hover_zone;
+            let news = self.current_news().cloned();
+            if let Some(dcomp) = self.dcomp_bar.as_mut() {
+                let renderer = &self.renderer;
+                let config = &self.config;
+                dcomp.present(pw as u32, ph as u32, dpi, |rt| {
+                    renderer.draw_bar_pill_on(rt, config, news.as_ref(), light, zone, lw, lh);
+                });
+            }
+        } else {
+            let dpi = window_dpi(self.notch_hwnd);
+            let scale = (dpi / 96.0).max(1.0);
+            let (lw, lh, _, _) = self.renderer.measure_bar_layout(&self.config, None);
+            let pw = (lw * scale).round() as i32;
+            let (mon, _) = primary_monitor_rects(self.notch_hwnd);
+            let x = mon.left + ((mon.right - mon.left - pw) / 2).max(0);
+            let y = mon.top;
+            let light = self.is_light_bar();
+            let zone = self.bar_hover_zone;
+            self.renderer.present_layered(self.notch_hwnd, x, y, lw, lh, dpi, |r, w, h| {
+                r.draw_bar_pill(&self.config, None, light, zone, w, h);
+            });
+        }
+    }
+
+    fn zone_at_bar_x(&self, lx: f32) -> BarHoverZone {
+        let (_, _, news_box, quota_w) =
+            self.renderer.measure_bar_layout(&self.config, self.current_news());
+        if let Some((nx, nw)) = news_box {
+            if lx >= nx && lx <= nx + nw {
+                return BarHoverZone::News;
+            }
+        }
+        if lx <= quota_w {
+            BarHoverZone::Quotas
+        } else {
+            BarHoverZone::None
+        }
+    }
+
+    fn trigger_news_fetch(&mut self) {
+        if !self.config.show_news {
+            return;
+        }
+        self.last_news_fetch = Instant::now();
+        let slot = self.pending_news.clone();
+        let target_hwnd = self.notch_hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let items = news::fetch_unread_news();
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(items);
+            }
+            unsafe {
+                let _ = PostMessageW(HWND(target_hwnd as *mut _), WM_NEWS_DONE, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    fn dismiss_current_news(&mut self, open_url: bool) -> Option<String> {
+        if self.news_queue.is_empty() {
+            return None;
+        }
+        let item = self.news_queue.remove(0);
+        news::mark_seen(&item.id);
+        if self.news_queue.is_empty() {
+            self.bar_hover_zone = BarHoverZone::None;
+        }
+        self.paint_bar();
+        if open_url { Some(item.url) } else { None }
+    }
+
+    fn paint_flyout(&mut self) {
+        let (x, y, lw, lh, dpi) = self.flyout_geometry();
+        let light = self.is_light_apps();
+        let mut new_hits = Vec::new();
+        self.renderer.present_layered(self.flyout_hwnd, x, y, lw, lh, dpi, |r, w, h| {
+            new_hits = r.draw_flyout(
+                &self.config,
+                self.now,
+                light,
+                self.pinned,
+                self.syncing,
+                self.settings_open,
+                self.autostart,
+                self.settings_error.as_deref(),
+                self.hover_pt,
+                w,
+                h,
+            );
+        });
+        self.hits = new_hits;
+    }
+
+    fn flyout_geometry(&self) -> (i32, i32, f32, f32, f32) {
+        let dpi = window_dpi(self.flyout_hwnd);
+        let scale = (dpi / 96.0).max(1.0);
+        let lw = FLYOUT_W;
+        let lh = self
+            .renderer
+            .flyout_height(&self.config, self.settings_open, self.settings_error.is_some());
+        let pw = (lw * scale).round() as i32;
+        let ph = (lh * scale).round() as i32;
+
+        if self.config.dock_position == DockPosition::Taskbar {
+            let tr = tray_rect(self.notch_hwnd);
+            let x = tr.left + (TASKBAR_INSET * scale).round() as i32;
+            let gap = (10.0 * scale).round() as i32;
+            let y = (tr.top - ph - gap).max(0);
+            (x, y, lw, lh, dpi)
+        } else {
+            let (mon, _) = primary_monitor_rects(self.notch_hwnd);
+            let x = mon.left + ((mon.right - mon.left - pw) / 2).max(0);
+            let y = mon.top;
+            (x, y, lw, lh, dpi)
+        }
+    }
+
+    fn sync_visibility(&mut self) {
+        let open = self.is_flyout_open();
+        unsafe {
+            if self.config.dock_position == DockPosition::Taskbar {
+                let _ = ShowWindow(self.notch_hwnd, SW_HIDE);
+                self.paint_bar();
+                let _ = ShowWindow(self.bar_hwnd, SW_SHOWNOACTIVATE);
+            } else {
+                let _ = ShowWindow(self.bar_hwnd, SW_HIDE);
+                if open {
+                    let _ = ShowWindow(self.notch_hwnd, SW_HIDE);
+                } else {
+                    self.paint_bar();
+                    let _ = ShowWindow(self.notch_hwnd, SW_SHOWNOACTIVATE);
+                    let _ = SetWindowPos(
+                        self.notch_hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+
+            if open {
+                self.paint_flyout();
+                let _ = ShowWindow(self.flyout_hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(
+                    self.flyout_hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            } else if IsWindowVisible(self.flyout_hwnd).as_bool() {
+                let _ = ShowWindow(self.flyout_hwnd, SW_HIDE);
+                self.hover_pt = None;
+                trim_working_set();
+            }
+        }
+    }
+
+    fn schedule_hover_close(&self) {
+        unsafe {
+            SetTimer(self.notch_hwnd, TIMER_HOVER_CLOSE, 280, None);
+        }
+    }
+
+    fn cancel_hover_close(&self) {
+        unsafe {
+            let _ = KillTimer(self.notch_hwnd, TIMER_HOVER_CLOSE);
+        }
+    }
+
+    fn trigger_sync(&mut self) {
+        if self.syncing {
+            return;
+        }
+        self.syncing = true;
+        self.last_sync_start = Instant::now();
+        if self.is_flyout_open() {
+            self.paint_flyout();
+        }
+        let mut cfg_copy = self.config.clone();
+        let path = self.config_path.clone();
+        let slot = self.pending_sync.clone();
+        let target_hwnd = self.notch_hwnd.0 as isize;
+        std::thread::spawn(move || {
+            sync::sync_all(&mut cfg_copy);
+            let _ = cfg_copy.save(&path);
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(SyncResult { config: cfg_copy, now: Utc::now() });
+            }
+            unsafe {
+                let _ = PostMessageW(HWND(target_hwnd as *mut _), WM_SYNC_DONE, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    fn trigger_login(&mut self, sub_id: &str) {
+        let Some(sub) = self.config.subscriptions.iter_mut().find(|s| s.id == sub_id) else {
+            return;
+        };
+        let source = sub.source.clone();
+        sub.sync_error = Some("Abriendo login en navegador…".into());
+        self.paint_flyout();
+
+        let target_hwnd = self.notch_hwnd.0 as isize;
+        let slot = self.pending_sync.clone();
+        let mut cfg_copy = self.config.clone();
+        let path = self.config_path.clone();
+        std::thread::spawn(move || {
+            let res = match source {
+                DataSource::ClaudeOAuth => auth::login_claude_browser(),
+                DataSource::GeminiOAuth | DataSource::AntigravityUsage => auth::login_agy_browser(),
+                DataSource::LocalFile { .. } => Ok(()),
+            };
+            match res {
+                Ok(()) => {
+                    sync::sync_all(&mut cfg_copy);
+                    let _ = cfg_copy.save(&path);
+                }
+                Err(err) => {
+                    for s in &mut cfg_copy.subscriptions {
+                        if s.source == source {
+                            s.sync_error = Some(err.clone());
+                        }
+                    }
+                }
+            }
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(SyncResult { config: cfg_copy, now: Utc::now() });
+            }
+            unsafe {
+                let _ = PostMessageW(HWND(target_hwnd as *mut _), WM_SYNC_DONE, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    fn open_settings(&mut self) {
+        self.autostart = autostart::is_enabled();
+        self.settings_error = None;
+        self.settings_open = true;
+        self.pinned = true;
+        self.cancel_hover_close();
+        self.sync_visibility();
+    }
+
+    fn handle_action(&mut self, action: HitAction) {
+        match action {
+            HitAction::TogglePin => {
+                self.pinned = !self.pinned;
+                self.sync_visibility();
+            }
+            HitAction::SyncNow => self.trigger_sync(),
+            HitAction::OpenSettings => self.open_settings(),
+            HitAction::CloseSettings => {
+                self.settings_open = false;
+                self.settings_error = None;
+                self.sync_visibility();
+            }
+            HitAction::SettingsDone => {
+                self.settings_open = false;
+                self.pinned = false;
+                self.bar_hover_zone = BarHoverZone::None;
+                self.flyout_hovered = false;
+                self.settings_error = None;
+                self.sync_visibility();
+            }
+            HitAction::ToggleAutostart => {
+                let target = !self.autostart;
+                match autostart::set_enabled(target) {
+                    Ok(()) => {
+                        self.autostart = target;
+                        self.settings_error = None;
+                    }
+                    Err(e) => self.settings_error = Some(e),
+                }
+                self.paint_flyout();
+            }
+            HitAction::ToggleNews => {
+                self.config.show_news = !self.config.show_news;
+                let _ = self.config.save(&self.config_path);
+                if self.config.show_news && self.news_queue.is_empty() {
+                    self.trigger_news_fetch();
+                }
+                self.sync_visibility();
+            }
+            HitAction::SetDock(pos) => {
+                if self.config.dock_position != pos {
+                    self.config.dock_position = pos;
+                    let _ = self.config.save(&self.config_path);
+                    self.sync_visibility();
+                }
+            }
+            HitAction::SetTheme(mode) => {
+                self.config.theme_mode = mode;
+                let _ = self.config.save(&self.config_path);
+                self.sync_visibility();
+            }
+            HitAction::SetSize(sz) => {
+                self.config.notch_size = sz;
+                let _ = self.config.save(&self.config_path);
+                self.sync_visibility();
+            }
+            HitAction::SetInterval(secs) => {
+                self.config.sync_interval_secs = secs.max(30);
+                let _ = self.config.save(&self.config_path);
+                self.paint_flyout();
+            }
+            HitAction::ToggleSub(id) => {
+                let enabled_count = self.config.subscriptions.iter().filter(|s| s.enabled).count();
+                if let Some(sub) = self.config.subscriptions.iter_mut().find(|s| s.id == id) {
+                    if sub.enabled && enabled_count <= 1 {
+                        self.settings_error = Some("Debe quedar al menos un proveedor activo".into());
+                    } else {
+                        sub.enabled = !sub.enabled;
+                        self.settings_error = None;
+                        let _ = self.config.save(&self.config_path);
+                    }
+                }
+                self.sync_visibility();
+            }
+            HitAction::Login(id) => self.trigger_login(&id),
+        }
+    }
+}
+
+fn show_tray_menu(hwnd: HWND) {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Ajustes"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SYNC, w!("Actualizar cuotas"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Cerrar"));
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, None);
+        let _ = DestroyMenu(menu);
+    }
+}
+
+fn track_leave(hwnd: HWND) {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    unsafe {
+        let _ = TrackMouseEvent(&mut tme);
+    }
+}
+
+fn lparam_to_logical(hwnd: HWND, lparam: LPARAM) -> (f32, f32) {
+    let px = (lparam.0 & 0xFFFF) as i16 as f32;
+    let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+    (px / scale, py / scale)
+}
+
+unsafe extern "system" fn bar_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => {
+            track_leave(hwnd);
+            let (lx, _) = lparam_to_logical(hwnd, lparam);
+            with_app(|app| {
+                let zone = app.zone_at_bar_x(lx);
+                if zone != app.bar_hover_zone {
+                    app.bar_hover_zone = zone;
+                    if zone == BarHoverZone::Quotas {
+                        app.cancel_hover_close();
+                        app.sync_visibility();
+                    } else {
+                        app.paint_bar();
+                        app.schedule_hover_close();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with_app(|app| {
+                app.bar_hover_zone = BarHoverZone::None;
+                app.paint_bar();
+                app.schedule_hover_close();
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (lx, _) = lparam_to_logical(hwnd, lparam);
+            let open_url = with_app(|app| {
+                if app.zone_at_bar_x(lx) == BarHoverZone::News {
+                    return app.dismiss_current_news(true);
+                }
+                if app.settings_open {
+                    app.settings_open = false;
+                    app.pinned = false;
+                } else {
+                    app.pinned = !app.pinned;
+                }
+                app.cancel_hover_close();
+                app.sync_visibility();
+                None
+            })
+            .flatten();
+            if let Some(url) = open_url {
+                auth::open_browser(&url);
+            }
+            LRESULT(0)
+        }
+        WM_MBUTTONUP => {
+            let (lx, _) = lparam_to_logical(hwnd, lparam);
+            with_app(|app| {
+                if app.zone_at_bar_x(lx) == BarHoverZone::News {
+                    let _ = app.dismiss_current_news(false);
+                } else {
+                    app.trigger_sync();
+                }
+            });
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            show_tray_menu(hwnd);
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            unsafe {
+                if let Ok(cur) = LoadCursorW(None, IDC_HAND) {
+                    SetCursor(cur);
+                }
+            }
+            LRESULT(1)
+        }
+        WM_TRAY => {
+            let ev = (lparam.0 & 0xFFFF) as u32;
+            if ev == WM_LBUTTONUP {
+                with_app(|app| {
+                    if app.settings_open {
+                        app.settings_open = false;
+                        app.pinned = false;
+                    } else {
+                        app.pinned = !app.pinned;
+                    }
+                    app.sync_visibility();
+                });
+            } else if ev == WM_RBUTTONUP {
+                show_tray_menu(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = wparam.0 & 0xFFFF;
+            match id {
+                CMD_SETTINGS => {
+                    with_app(|app| app.open_settings());
+                }
+                CMD_SYNC => {
+                    with_app(|app| app.trigger_sync());
+                }
+                CMD_QUIT => unsafe {
+                    PostQuitMessage(0);
+                },
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_SYNC_DONE => {
+            with_app(|app| {
+                let res = app.pending_sync.lock().ok().and_then(|mut g| g.take());
+                if let Some(r) = res {
+                    app.config = r.config;
+                    app.now = r.now;
+                }
+                app.syncing = false;
+                app.sync_visibility();
+                trim_working_set();
+            });
+            LRESULT(0)
+        }
+        WM_NEWS_DONE => {
+            with_app(|app| {
+                let res = app.pending_news.lock().ok().and_then(|mut g| g.take());
+                if let Some(items) = res {
+                    app.news_queue = items;
+                    app.paint_bar();
+                }
+                trim_working_set();
+            });
+            LRESULT(0)
+        }
+        WM_UPDATE_READY => unsafe {
+            PostQuitMessage(0);
+            LRESULT(0)
+        },
+        WM_TIMER => {
+            match wparam.0 {
+                TIMER_HOVER_CLOSE => {
+                    with_app(|app| {
+                        app.cancel_hover_close();
+                        if !app.is_flyout_open() {
+                            app.sync_visibility();
+                        }
+                    });
+                }
+                TIMER_ZORDER => {
+                    with_app(|app| {
+                        if app.config.dock_position == DockPosition::Taskbar {
+                            if let Some(tray) = find_shell_tray() {
+                                let cur_parent = unsafe { GetParent(app.bar_hwnd).unwrap_or_default() };
+                                if cur_parent != tray {
+                                    app.paint_bar();
+                                }
+                            }
+                        }
+                    });
+                }
+                TIMER_THEME => {
+                    with_app(|app| {
+                        let cur = theme::detect();
+                        if cur != app.sys_theme {
+                            app.sys_theme = cur;
+                            app.sync_visibility();
+                        }
+                    });
+                }
+                TIMER_TICK => {
+                    with_app(|app| {
+                        app.now = Utc::now();
+                        let interval = Duration::from_secs(app.config.sync_interval_secs.max(30));
+                        if app.last_sync_start.elapsed() >= interval {
+                            app.trigger_sync();
+                        } else if app.is_flyout_open() {
+                            app.paint_flyout();
+                        }
+                        if app.config.show_news
+                            && app.last_news_fetch.elapsed() >= Duration::from_secs(20 * 60)
+                        {
+                            app.trigger_news_fetch();
+                        }
+                    });
+                }
+                TIMER_UPDATE_INIT => {
+                    unsafe {
+                        let _ = KillTimer(hwnd, TIMER_UPDATE_INIT);
+                    }
+                    let target = hwnd.0 as isize;
+                    std::thread::spawn(move || {
+                        if updater::check_and_apply_update() {
+                            unsafe {
+                                let _ = PostMessageW(
+                                    HWND(target as *mut _),
+                                    WM_UPDATE_READY,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
+                        }
+                    });
+                }
+                TIMER_UPDATE_PERIODIC => {
+                    let target = hwnd.0 as isize;
+                    std::thread::spawn(move || {
+                        if updater::check_and_apply_update() {
+                            unsafe {
+                                let _ = PostMessageW(
+                                    HWND(target as *mut _),
+                                    WM_UPDATE_READY,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
+                        }
+                    });
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => unsafe {
+            PostQuitMessage(0);
+            LRESULT(0)
+        },
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+unsafe extern "system" fn flyout_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => {
+            track_leave(hwnd);
+            let pt = lparam_to_logical(hwnd, lparam);
+            with_app(|app| {
+                app.flyout_hovered = true;
+                app.cancel_hover_close();
+                let prev_hit = app
+                    .hover_pt
+                    .and_then(|(x, y)| app.hits.iter().position(|h| h.contains(x, y)));
+                let next_hit = app.hits.iter().position(|h| h.contains(pt.0, pt.1));
+                app.hover_pt = Some(pt);
+                if prev_hit != next_hit {
+                    app.paint_flyout();
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with_app(|app| {
+                app.flyout_hovered = false;
+                app.hover_pt = None;
+                if app.is_flyout_open() {
+                    app.paint_flyout();
+                }
+                app.schedule_hover_close();
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let pt = lparam_to_logical(hwnd, lparam);
+            with_app(|app| {
+                let action = app
+                    .hits
+                    .iter()
+                    .find(|h| h.contains(pt.0, pt.1))
+                    .map(|h| h.action.clone());
+                if let Some(act) = action {
+                    app.handle_action(act);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let over_btn = with_app(|app| {
+                app.hover_pt
+                    .is_some_and(|(x, y)| app.hits.iter().any(|h| h.contains(x, y)))
+            })
+            .unwrap_or(false);
+            unsafe {
+                let id = if over_btn { IDC_HAND } else { IDC_ARROW };
+                if let Ok(cur) = LoadCursorW(None, id) {
+                    SetCursor(cur);
+                }
+            }
+            LRESULT(1)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+struct SingleInstanceGuard(HANDLE);
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    unsafe {
+        let handle = CreateMutexW(None, false, w!("Local\\QuotaBar_SingleInstance_Mutex")).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(handle);
+            return None;
+        }
+        Some(SingleInstanceGuard(handle))
+    }
+}
+
+fn register_tray(hwnd: HWND, hicon: Option<HICON>) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_MESSAGE | NIF_TIP | if hicon.is_some() { NIF_ICON } else { Default::default() },
+        uCallbackMessage: WM_TRAY,
+        hIcon: hicon.unwrap_or_default(),
+        ..Default::default()
+    };
+    let tip = "QuotaBar";
+    for (i, ch) in tip.encode_utf16().enumerate() {
+        nid.szTip[i] = ch;
+    }
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+}
+
+fn show_tray_balloon(hwnd: HWND, title: &str, body: &str) {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    for (i, ch) in title.encode_utf16().take(63).enumerate() {
+        nid.szInfoTitle[i] = ch;
+    }
+    for (i, ch) in body.encode_utf16().take(255).enumerate() {
+        nid.szInfo[i] = ch;
+    }
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
+fn unregister_tray(hwnd: HWND) {
+    let nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+fn main() {
+    if std::env::args().any(|a| a == "--install") {
+        let _ = installer::install();
+        return;
+    }
+    if std::env::args().any(|a| a == "--uninstall") {
+        let _ = installer::uninstall();
+        return;
+    }
+
+    if std::env::args().any(|a| a == "--sync-test") {
+        let (mut cfg, path) = AppConfig::load_or_create();
+        sync::sync_all(&mut cfg);
+        let _ = cfg.save(&path);
+        let now = Utc::now();
+        for sub in &cfg.subscriptions {
+            println!(
+                "{} ({}) | {}% libre | reset: {} ({}) | err: {:?}",
+                sub.name,
+                sub.plan,
+                sub.remaining_pct(),
+                sub.reset_countdown_short(now),
+                sub.reset_local_clock(),
+                sub.sync_error
+            );
+        }
+        return;
+    }
+
+    let Some(_guard) = acquire_single_instance() else {
+        return;
+    };
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+
+    let Ok(renderer) = D2dRenderer::new() else {
+        return;
+    };
+
+    let hinstance: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
+
+    let bar_class = WNDCLASSW {
+        lpfnWndProc: Some(bar_wnd_proc),
+        hInstance: hinstance,
+        lpszClassName: w!("QuotaBarClass"),
+        ..Default::default()
+    };
+    let flyout_class = WNDCLASSW {
+        lpfnWndProc: Some(flyout_wnd_proc),
+        hInstance: hinstance,
+        lpszClassName: w!("QuotaBarFlyoutClass"),
+        ..Default::default()
+    };
+    unsafe {
+        RegisterClassW(&bar_class);
+        RegisterClassW(&flyout_class);
+    }
+
+    let ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+    let notch_hwnd = unsafe {
+        CreateWindowExW(
+            ex_style,
+            w!("QuotaBarClass"),
+            w!("QuotaBarPill"),
+            WS_POPUP,
+            0,
+            0,
+            200,
+            36,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .expect("CreateWindowExW notch")
+    };
+
+    let tray_parent = find_shell_tray();
+    let bar_hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE,
+            w!("QuotaBarClass"),
+            w!("QuotaBar"),
+            if tray_parent.is_some() { WS_CHILD } else { WS_POPUP },
+            10,
+            6,
+            200,
+            36,
+            tray_parent.unwrap_or_default(),
+            None,
+            hinstance,
+            None,
+        )
+        .expect("CreateWindowExW bar")
+    };
+    let dcomp_bar = renderer.create_dcomp_bar(bar_hwnd, 200, 36).ok();
+
+    let flyout_hwnd = unsafe {
+        CreateWindowExW(
+            ex_style,
+            w!("QuotaBarFlyoutClass"),
+            w!("QuotaBarFlyout"),
+            WS_POPUP,
+            0,
+            0,
+            332,
+            240,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .expect("CreateWindowExW flyout")
+    };
+
+    let tray_icon = icons::create_tray_hicon();
+    register_tray(notch_hwnd, tray_icon);
+
+    if let Some(notice) = updater::take_update_notice() {
+        let title = format!("QuotaBar actualizado a v{}", notice.version);
+        show_tray_balloon(notch_hwnd, &title, &notice.notes);
+    }
+
+    let (config, config_path) = AppConfig::load_or_create();
+    let app = App {
+        renderer,
+        dcomp_bar,
+        bar_hwnd,
+        notch_hwnd,
+        flyout_hwnd,
+        tray_icon,
+        config,
+        config_path,
+        now: Utc::now(),
+        sys_theme: theme::detect(),
+        autostart: autostart::is_enabled(),
+        bar_hover_zone: BarHoverZone::None,
+        flyout_hovered: false,
+        pinned: false,
+        settings_open: false,
+        syncing: false,
+        settings_error: None,
+        hover_pt: None,
+        hits: Vec::new(),
+        last_sync_start: Instant::now(),
+        last_news_fetch: Instant::now(),
+        news_queue: Vec::new(),
+        pending_news: Arc::new(Mutex::new(None)),
+        pending_sync: Arc::new(Mutex::new(None)),
+    };
+
+    APP.with(|cell| *cell.borrow_mut() = Some(app));
+
+    with_app(|app| {
+        app.sync_visibility();
+        app.trigger_sync();
+        app.trigger_news_fetch();
+    });
+    trim_working_set();
+
+    unsafe {
+        SetTimer(notch_hwnd, TIMER_ZORDER, 2000, None);
+        SetTimer(notch_hwnd, TIMER_THEME, 2000, None);
+        SetTimer(notch_hwnd, TIMER_TICK, 30_000, None);
+        SetTimer(notch_hwnd, TIMER_UPDATE_INIT, 15_000, None);
+        SetTimer(notch_hwnd, TIMER_UPDATE_PERIODIC, 6 * 3600 * 1000, None);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        unregister_tray(notch_hwnd);
+        if let Some(icon) = with_app(|a| a.tray_icon.take()).flatten() {
+            let _ = DestroyIcon(icon);
+        }
+        let _ = DestroyWindow(flyout_hwnd);
+        let _ = DestroyWindow(bar_hwnd);
+        let _ = DestroyWindow(notch_hwnd);
+        APP.with(|cell| *cell.borrow_mut() = None);
+        CoUninitialize();
+    }
+}
