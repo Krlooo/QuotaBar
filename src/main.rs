@@ -23,7 +23,12 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
     POINT, RECT, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMSBT_TRANSIENTWINDOW, DWMWCP_ROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow};
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
@@ -78,6 +83,7 @@ struct SyncResult {
 struct App {
     renderer: D2dRenderer,
     dcomp_bar: Option<DCompBarSurface>,
+    dcomp_flyout: Option<DCompBarSurface>,
     bar_hwnd: HWND,
     notch_hwnd: HWND,
     flyout_hwnd: HWND,
@@ -118,6 +124,39 @@ fn trim_working_set() {
     }
     unsafe {
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+fn apply_dwm_glass(hwnd: HWND, dark: bool) {
+    unsafe {
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let dark_val: i32 = if dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_val as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let corner = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&corner) as u32,
+        );
+        let backdrop = DWMSBT_TRANSIENTWINDOW;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&backdrop) as u32,
+        );
     }
 }
 
@@ -309,30 +348,60 @@ impl App {
 
     fn paint_flyout(&mut self) {
         let (x, y, lw, lh, dpi) = self.flyout_geometry();
+        let scale = (dpi / 96.0).max(1.0);
+        let pw = (lw * scale).round().max(1.0) as i32;
+        let ph = (lh * scale).round().max(1.0) as i32;
         let light = self.is_light_apps();
         let show_bubble = self.is_showing_update_bubble();
+
+        apply_dwm_glass(self.flyout_hwnd, !light);
+        unsafe {
+            let _ = SetWindowPos(
+                self.flyout_hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                pw,
+                ph,
+                SWP_NOACTIVATE,
+            );
+        }
+
         let mut new_hits = Vec::new();
-        self.renderer.present_layered(self.flyout_hwnd, x, y, lw, lh, dpi, |r, w, h| {
-            if show_bubble {
-                if let Some(notice) = self.update_notice.as_ref() {
-                    new_hits = r.draw_update_bubble(&self.config, notice, light, self.hover_pt, w, h);
+        if let Some(dcomp) = self.dcomp_flyout.as_mut() {
+            let renderer = &self.renderer;
+            let config = &self.config;
+            let now = self.now;
+            let pinned = self.pinned;
+            let syncing = self.syncing;
+            let settings_open = self.settings_open;
+            let autostart = self.autostart;
+            let settings_error = self.settings_error.as_deref();
+            let hover_pt = self.hover_pt;
+            let update_notice = self.update_notice.as_ref();
+            dcomp.present(pw as u32, ph as u32, dpi, |rt| {
+                if show_bubble {
+                    if let Some(notice) = update_notice {
+                        new_hits = renderer.draw_update_bubble_on(rt, config, notice, light, hover_pt, lw, lh);
+                    }
+                } else {
+                    new_hits = renderer.draw_flyout_on(
+                        rt,
+                        config,
+                        now,
+                        light,
+                        pinned,
+                        syncing,
+                        settings_open,
+                        autostart,
+                        settings_error,
+                        hover_pt,
+                        lw,
+                        lh,
+                    );
                 }
-            } else {
-                new_hits = r.draw_flyout(
-                    &self.config,
-                    self.now,
-                    light,
-                    self.pinned,
-                    self.syncing,
-                    self.settings_open,
-                    self.autostart,
-                    self.settings_error.as_deref(),
-                    self.hover_pt,
-                    w,
-                    h,
-                );
-            }
-        });
+            });
+        }
         self.hits = new_hits;
     }
 
@@ -1072,9 +1141,10 @@ fn main() {
     };
     let dcomp_bar = renderer.create_dcomp_bar(bar_hwnd, 200, 36).ok();
 
+    let flyout_ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
     let flyout_hwnd = unsafe {
         CreateWindowExW(
-            ex_style,
+            flyout_ex,
             w!("QuotaBarFlyoutClass"),
             w!("QuotaBarFlyout"),
             WS_POPUP,
@@ -1089,6 +1159,7 @@ fn main() {
         )
         .expect("CreateWindowExW flyout")
     };
+    let dcomp_flyout = renderer.create_dcomp_bar(flyout_hwnd, 332, 240).ok();
 
     let tray_icon = icons::create_tray_hicon();
     register_tray(notch_hwnd, tray_icon);
@@ -1099,6 +1170,7 @@ fn main() {
     let app = App {
         renderer,
         dcomp_bar,
+        dcomp_flyout,
         bar_hwnd,
         notch_hwnd,
         flyout_hwnd,

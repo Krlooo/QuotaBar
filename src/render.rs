@@ -7,12 +7,13 @@ use windows::Win32::Foundation::{HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_POINT_2F, D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
     D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
+    D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
+    D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
     ID2D1DCRenderTarget, ID2D1Device, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1,
@@ -97,37 +98,37 @@ impl Palette {
         }
         if light_apps {
             Self {
-                surface: Rgba::hex(0xF3F3F6, 1.0),
-                footer: Rgba::hex(0xEAEAEF, 1.0),
-                border: Rgba::hex(0xD0D0DA, 1.0),
-                divider: Rgba::hex(0xDCDCE4, 1.0),
-                track: Rgba::hex(0xDCDCE4, 1.0),
-                btn_bg: Rgba::hex(0xE2E2EA, 1.0),
-                btn_hover: Rgba::hex(0xD5D5E0, 1.0),
-                active_bg: Rgba::hex(0xFFFFFF, 1.0),
-                toggle_on: Rgba::hex(0x0067C0, 1.0),
-                toggle_off: Rgba::hex(0xC2C2CC, 1.0),
+                surface: Rgba::new(0.97, 0.97, 0.99, 0.56),
+                footer: Rgba::new(0.92, 0.92, 0.96, 0.42),
+                border: Rgba::new(1.0, 1.0, 1.0, 0.72),
+                divider: Rgba::new(0.0, 0.0, 0.0, 0.09),
+                track: Rgba::new(0.0, 0.0, 0.0, 0.10),
+                btn_bg: Rgba::new(1.0, 1.0, 1.0, 0.42),
+                btn_hover: Rgba::new(1.0, 1.0, 1.0, 0.68),
+                active_bg: Rgba::new(1.0, 1.0, 1.0, 0.85),
+                toggle_on: Rgba::hex(0x0067C0, 0.95),
+                toggle_off: Rgba::new(0.0, 0.0, 0.0, 0.18),
                 toggle_knob: Rgba::hex(0xFFFFFF, 1.0),
-                text_primary: Rgba::hex(0x1A1A20, 1.0),
-                text_muted: Rgba::hex(0x5A5A66, 1.0),
-                text_dim: Rgba::hex(0x787886, 1.0),
+                text_primary: Rgba::hex(0x141418, 0.96),
+                text_muted: Rgba::hex(0x464652, 0.92),
+                text_dim: Rgba::hex(0x646472, 0.88),
             }
         } else {
             Self {
-                surface: Rgba::hex(0x202026, 1.0),
-                footer: Rgba::hex(0x19191F, 1.0),
-                border: Rgba::hex(0x3A3A44, 1.0),
-                divider: Rgba::hex(0x2E2E38, 1.0),
-                track: Rgba::hex(0x343440, 1.0),
-                btn_bg: Rgba::hex(0x2C2C36, 1.0),
-                btn_hover: Rgba::hex(0x3A3A46, 1.0),
-                active_bg: Rgba::hex(0x454554, 1.0),
-                toggle_on: Rgba::hex(0x4C8DFF, 1.0),
-                toggle_off: Rgba::hex(0x363642, 1.0),
-                toggle_knob: Rgba::hex(0xF5F5F7, 1.0),
-                text_primary: Rgba::hex(0xF2F2F5, 1.0),
-                text_muted: Rgba::hex(0xA8A8B6, 1.0),
-                text_dim: Rgba::hex(0x7E7E8C, 1.0),
+                surface: Rgba::new(0.09, 0.09, 0.12, 0.52),
+                footer: Rgba::new(0.05, 0.05, 0.08, 0.38),
+                border: Rgba::new(1.0, 1.0, 1.0, 0.28),
+                divider: Rgba::new(1.0, 1.0, 1.0, 0.10),
+                track: Rgba::new(1.0, 1.0, 1.0, 0.12),
+                btn_bg: Rgba::new(1.0, 1.0, 1.0, 0.09),
+                btn_hover: Rgba::new(1.0, 1.0, 1.0, 0.17),
+                active_bg: Rgba::new(1.0, 1.0, 1.0, 0.22),
+                toggle_on: Rgba::hex(0x5294FF, 0.95),
+                toggle_off: Rgba::new(1.0, 1.0, 1.0, 0.15),
+                toggle_knob: Rgba::hex(0xFFFFFF, 0.98),
+                text_primary: Rgba::hex(0xF6F6FA, 0.98),
+                text_muted: Rgba::hex(0xC2C2D0, 0.90),
+                text_dim: Rgba::hex(0x9494A4, 0.82),
             }
         }
     }
@@ -708,10 +709,10 @@ impl D2dRenderer {
         }
     }
 
-    fn draw_pin_icon(&self, x: f32, y: f32, size: f32, color: Rgba) {
+    fn draw_pin_icon_on(&self, rt: &ID2D1RenderTarget, x: f32, y: f32, size: f32, color: Rgba) {
         let s = size / 16.0;
         let p = |vx: f32, vy: f32| D2D_POINT_2F { x: x + vx * s, y: y + vy * s };
-        let b = self.brush(color);
+        let b = self.brush_on(rt, color);
         unsafe {
             if let Ok(geo) = self.factory.CreatePathGeometry() {
                 if let Ok(sink) = geo.Open() {
@@ -723,19 +724,18 @@ impl D2dRenderer {
                     sink.AddLine(p(7.6, 5.4));
                     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                     let _ = sink.Close();
-                    self.rt.DrawGeometry(&geo, &b, 1.35 * s, &self.stroke_round);
+                    rt.DrawGeometry(&geo, &b, 1.35 * s, &self.stroke_round);
                 }
             }
-            self.rt.DrawLine(p(8.2, 7.8), p(3.5, 12.5), &b, 1.45 * s, &self.stroke_round);
+            rt.DrawLine(p(8.2, 7.8), p(3.5, 12.5), &b, 1.45 * s, &self.stroke_round);
         }
     }
 
-    fn draw_refresh_icon(&self, x: f32, y: f32, size: f32, color: Rgba) {
+    fn draw_refresh_icon_on(&self, rt: &ID2D1RenderTarget, x: f32, y: f32, size: f32, color: Rgba) {
         let s = size / 16.0;
         let p = |vx: f32, vy: f32| D2D_POINT_2F { x: x + vx * s, y: y + vy * s };
-        let b = self.brush(color);
+        let b = self.brush_on(rt, color);
         unsafe {
-            // Draw circular arc via polyline segments for crisp rendering
             if let Ok(geo) = self.factory.CreatePathGeometry() {
                 if let Ok(sink) = geo.Open() {
                     let r = 4.8 * s;
@@ -753,21 +753,21 @@ impl D2dRenderer {
                     }
                     sink.EndFigure(D2D1_FIGURE_END_OPEN);
                     let _ = sink.Close();
-                    self.rt.DrawGeometry(&geo, &b, 1.45 * s, &self.stroke_round);
+                    rt.DrawGeometry(&geo, &b, 1.45 * s, &self.stroke_round);
                 }
             }
-            self.rt.DrawLine(p(12.2, 2.6), p(12.2, 5.2), &b, 1.45 * s, &self.stroke_round);
-            self.rt.DrawLine(p(12.2, 5.2), p(9.5, 5.2), &b, 1.45 * s, &self.stroke_round);
+            rt.DrawLine(p(12.2, 2.6), p(12.2, 5.2), &b, 1.45 * s, &self.stroke_round);
+            rt.DrawLine(p(12.2, 5.2), p(9.5, 5.2), &b, 1.45 * s, &self.stroke_round);
         }
     }
 
-    fn draw_settings_icon(&self, x: f32, y: f32, size: f32, color: Rgba) {
+    fn draw_settings_icon_on(&self, rt: &ID2D1RenderTarget, x: f32, y: f32, size: f32, color: Rgba) {
         let s = size / 16.0;
         let p = |vx: f32, vy: f32| D2D_POINT_2F { x: x + vx * s, y: y + vy * s };
-        let b = self.brush(color);
+        let b = self.brush_on(rt, color);
         unsafe {
             let ell = D2D1_ELLIPSE { point: p(8.0, 8.0), radiusX: 2.7 * s, radiusY: 2.7 * s };
-            self.rt.DrawEllipse(&ell, &b, 1.4 * s, None);
+            rt.DrawEllipse(&ell, &b, 1.4 * s, None);
             for (a, c) in [
                 ((8.0, 2.1), (8.0, 3.7)),
                 ((8.0, 12.3), (8.0, 13.9)),
@@ -778,19 +778,19 @@ impl D2dRenderer {
                 ((12.2, 3.8), (11.0, 5.0)),
                 ((5.0, 11.0), (3.8, 12.2)),
             ] {
-                self.rt.DrawLine(p(a.0, a.1), p(c.0, c.1), &b, 1.4 * s, &self.stroke_round);
+                rt.DrawLine(p(a.0, a.1), p(c.0, c.1), &b, 1.4 * s, &self.stroke_round);
             }
         }
     }
 
-    fn draw_back_icon(&self, x: f32, y: f32, size: f32, color: Rgba) {
+    fn draw_back_icon_on(&self, rt: &ID2D1RenderTarget, x: f32, y: f32, size: f32, color: Rgba) {
         let s = size / 16.0;
         let p = |vx: f32, vy: f32| D2D_POINT_2F { x: x + vx * s, y: y + vy * s };
-        let b = self.brush(color);
+        let b = self.brush_on(rt, color);
         unsafe {
-            self.rt.DrawLine(p(12.5, 8.0), p(4.0, 8.0), &b, 1.5 * s, &self.stroke_round);
-            self.rt.DrawLine(p(7.5, 4.2), p(3.8, 8.0), &b, 1.5 * s, &self.stroke_round);
-            self.rt.DrawLine(p(3.8, 8.0), p(7.5, 11.8), &b, 1.5 * s, &self.stroke_round);
+            rt.DrawLine(p(12.5, 8.0), p(4.0, 8.0), &b, 1.5 * s, &self.stroke_round);
+            rt.DrawLine(p(7.5, 4.2), p(3.8, 8.0), &b, 1.5 * s, &self.stroke_round);
+            rt.DrawLine(p(3.8, 8.0), p(7.5, 11.8), &b, 1.5 * s, &self.stroke_round);
         }
     }
 
@@ -1078,6 +1078,126 @@ impl D2dRenderer {
         }
     }
 
+    /// Paints the Apple Liquid Glass base: translucent tint + top specular sheen +
+    /// diagonal glass-refraction specular rim.
+    fn draw_liquid_glass_shell(
+        &self,
+        rt: &ID2D1RenderTarget,
+        w: f32,
+        h: f32,
+        radius: f32,
+        pal: &Palette,
+        light: bool,
+    ) {
+        self.fill_rounded_on(rt, 0.0, 0.0, w, h, radius, pal.surface);
+
+        // Top soft specular glass reflection sheen
+        unsafe {
+            let sheen_stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: if light { 0.42 } else { 0.12 },
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.45,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: if light { 0.08 } else { 0.02 },
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.0 },
+                },
+            ];
+            if let Ok(stop_col) =
+                rt.CreateGradientStopCollection(&sheen_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+            {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                    endPoint: D2D_POINT_2F { x: 0.0, y: h * 0.55 },
+                };
+                if let Ok(brush) = rt.CreateLinearGradientBrush(&props, None, &stop_col) {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h },
+                        radiusX: radius,
+                        radiusY: radius,
+                    };
+                    rt.FillRoundedRectangle(&rr, &brush);
+                }
+            }
+        }
+    }
+
+    fn draw_liquid_glass_rim(
+        &self,
+        rt: &ID2D1RenderTarget,
+        w: f32,
+        h: f32,
+        radius: f32,
+        light: bool,
+    ) {
+        unsafe {
+            let rim_stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: if light { 0.85 } else { 0.44 },
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.42,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: if light { 0.28 } else { 0.10 },
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: if light { 0.60 } else { 0.26 },
+                    },
+                },
+            ];
+            if let Ok(stop_col) =
+                rt.CreateGradientStopCollection(&rim_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+            {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                    endPoint: D2D_POINT_2F { x: w, y: h },
+                };
+                if let Ok(brush) = rt.CreateLinearGradientBrush(&props, None, &stop_col) {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: 0.75,
+                            top: 0.75,
+                            right: w - 0.75,
+                            bottom: h - 0.75,
+                        },
+                        radiusX: radius,
+                        radiusY: radius,
+                    };
+                    rt.DrawRoundedRectangle(&rr, &brush, 1.25, None);
+                }
+            }
+        }
+    }
+
     pub fn flyout_height(
         &self,
         config: &AppConfig,
@@ -1086,8 +1206,7 @@ impl D2dRenderer {
         update_bubble: Option<&UpdateNotice>,
     ) -> f32 {
         if update_bubble.is_some() {
-            // Speech bubble card (126px) + 8px downward pointer tail
-            return 134.0;
+            return 126.0;
         }
         if settings_open {
             let prov_count = config.subscriptions.len() as f32;
@@ -1101,8 +1220,9 @@ impl D2dRenderer {
         }
     }
 
-    pub fn draw_update_bubble(
+    pub fn draw_update_bubble_on(
         &self,
+        rt: &ID2D1RenderTarget,
         config: &AppConfig,
         notice: &UpdateNotice,
         light_apps: bool,
@@ -1112,77 +1232,46 @@ impl D2dRenderer {
     ) -> Vec<HitBox> {
         let mut hits = Vec::new();
         let pal = Palette::resolve(config.dock_position, light_apps);
-        let tail_h = 8.0;
-        let card_h = h - tail_h;
+        let radius = 10.0;
 
-        // Main rounded speech bubble card
-        self.fill_rounded(0.0, 0.0, w, card_h, 12.0, pal.surface);
-        self.stroke_rounded(0.0, 0.0, w, card_h, 12.0, 1.0, pal.border);
+        self.draw_liquid_glass_shell(rt, w, h, radius, &pal, light_apps);
 
-        // Crisp downward speech-bubble pointer pointing at QuotaBar on the taskbar
-        unsafe {
-            if let Ok(geo) = self.factory.CreatePathGeometry() {
-                if let Ok(sink) = geo.Open() {
-                    let tx = 44.0;
-                    sink.BeginFigure(D2D_POINT_2F { x: tx - 8.0, y: card_h - 1.0 }, D2D1_FIGURE_BEGIN_FILLED);
-                    sink.AddLine(D2D_POINT_2F { x: tx + 8.0, y: card_h - 1.0 });
-                    sink.AddLine(D2D_POINT_2F { x: tx, y: card_h + tail_h - 1.0 });
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    let _ = sink.Close();
-                    let b = self.brush(pal.surface);
-                    self.rt.FillGeometry(&geo, &b, None);
-                    let border_b = self.brush(pal.border);
-                    self.rt.DrawLine(
-                        D2D_POINT_2F { x: tx - 8.0, y: card_h },
-                        D2D_POINT_2F { x: tx, y: card_h + tail_h - 1.0 },
-                        &border_b,
-                        1.0,
-                        &self.stroke_round,
-                    );
-                    self.rt.DrawLine(
-                        D2D_POINT_2F { x: tx, y: card_h + tail_h - 1.0 },
-                        D2D_POINT_2F { x: tx + 8.0, y: card_h },
-                        &border_b,
-                        1.0,
-                        &self.stroke_round,
-                    );
-                }
-            }
-        }
-
-        // Header: subtle dot + "Actualizado a vX.Y.Z" + "Entendido" button
-        self.fill_rounded(16.0, 18.0, 8.0, 8.0, 4.0, pal.toggle_on);
+        // Header: accent dot + "Actualizado a vX.Y.Z" + glass pill "Entendido"
+        self.fill_rounded_on(rt, 16.0, 18.0, 8.0, 8.0, 4.0, pal.toggle_on);
         let title = format!("Actualizado a v{}", notice.version);
-        self.draw_text(&title, &self.fmt_name, 30.0, 10.0, 195.0, 24.0, pal.text_primary);
+        self.draw_text_on(rt, &title, &self.fmt_name, 30.0, 10.0, 195.0, 24.0, pal.text_primary);
 
         let ok_hb = HitBox {
-            x: w - 82.0,
+            x: w - 84.0,
             y: 11.0,
-            w: 68.0,
+            w: 70.0,
             h: 22.0,
             action: HitAction::DismissUpdate,
         };
         let ok_hov = hover_pt.is_some_and(|(hx, hy)| ok_hb.contains(hx, hy));
-        self.fill_rounded(
+        self.fill_rounded_on(
+            rt,
             ok_hb.x,
             ok_hb.y,
             ok_hb.w,
             ok_hb.h,
-            6.0,
+            11.0,
             if ok_hov { pal.btn_hover } else { pal.btn_bg },
         );
-        self.draw_text("Entendido", &self.fmt_btn, ok_hb.x, ok_hb.y, ok_hb.w, ok_hb.h, pal.text_primary);
+        self.stroke_rounded_on(rt, ok_hb.x, ok_hb.y, ok_hb.w, ok_hb.h, 11.0, 0.8, pal.border);
+        self.draw_text_on(rt, "Entendido", &self.fmt_btn, ok_hb.x, ok_hb.y, ok_hb.w, ok_hb.h, pal.text_primary);
         hits.push(ok_hb);
 
-        // Divider + wrapped changelog notes
-        self.fill_rect(1.0, 42.0, w - 2.0, 1.0, pal.divider);
-        self.draw_text(&notice.notes, &self.fmt_notes, 16.0, 52.0, w - 32.0, card_h - 62.0, pal.text_muted);
+        self.fill_rect_on(rt, 1.0, 43.0, w - 2.0, 1.0, pal.divider);
+        self.draw_text_on(rt, &notice.notes, &self.fmt_notes, 16.0, 53.0, w - 32.0, h - 63.0, pal.text_muted);
 
+        self.draw_liquid_glass_rim(rt, w, h, radius, light_apps);
         hits
     }
 
-    pub fn draw_flyout(
+    pub fn draw_flyout_on(
         &self,
+        rt: &ID2D1RenderTarget,
         config: &AppConfig,
         now: DateTime<Utc>,
         light_apps: bool,
@@ -1197,13 +1286,13 @@ impl D2dRenderer {
     ) -> Vec<HitBox> {
         let mut hits = Vec::new();
         let pal = Palette::resolve(config.dock_position, light_apps);
-        let radius = if config.dock_position == DockPosition::TopNotch { 16.0 } else { 12.0 };
+        let radius = if config.dock_position == DockPosition::TopNotch { 14.0 } else { 10.0 };
 
-        // Outer solid surface + 1px Fluent border
-        self.fill_rounded(0.0, 0.0, w, h, radius, pal.surface);
+        self.draw_liquid_glass_shell(rt, w, h, radius, &pal, light_apps);
 
         if settings_open {
-            self.draw_settings_content(
+            self.draw_settings_content_on(
+                rt,
                 config,
                 &pal,
                 autostart,
@@ -1214,16 +1303,16 @@ impl D2dRenderer {
                 &mut hits,
             );
         } else {
-            self.draw_quotas_content(config, now, &pal, pinned, syncing, hover_pt, w, h, &mut hits);
+            self.draw_quotas_content_on(rt, config, now, &pal, pinned, syncing, hover_pt, w, h, &mut hits);
         }
 
-        // Draw border last so footer/dividers stay cleanly inside the rounded frame
-        self.stroke_rounded(0.0, 0.0, w, h, radius, 1.0, pal.border);
+        self.draw_liquid_glass_rim(rt, w, h, radius, light_apps);
         hits
     }
 
-    fn draw_quotas_content(
+    fn draw_quotas_content_on(
         &self,
+        rt: &ID2D1RenderTarget,
         config: &AppConfig,
         now: DateTime<Utc>,
         pal: &Palette,
@@ -1240,16 +1329,15 @@ impl D2dRenderer {
 
         for (idx, sub) in enabled.iter().enumerate() {
             if idx > 0 {
-                self.fill_rect(1.0, y, w - 2.0, 1.0, pal.divider);
+                self.fill_rect_on(rt, 1.0, y, w - 2.0, 1.0, pal.divider);
                 y += 1.0;
             }
             let accent = Rgba::from_hex(&sub.accent_hex, HEALTHY);
             let live = sub.has_live_data();
 
-            // Row 1: Icon + Name + Plan | Hero % or Login
-            self.draw_provider_icon(&sub.icon, 16.0, y + 17.0, 16.0, accent);
-            self.draw_text(&sub.name, &self.fmt_name, 40.0, y + 11.0, 160.0, 18.0, pal.text_primary);
-            self.draw_text(&sub.plan, &self.fmt_plan, 40.0, y + 27.0, 160.0, 14.0, pal.text_dim);
+            self.draw_provider_icon_on(rt, &sub.icon, 16.0, y + 17.0, 16.0, accent);
+            self.draw_text_on(rt, &sub.name, &self.fmt_name, 40.0, y + 11.0, 160.0, 18.0, pal.text_primary);
+            self.draw_text_on(rt, &sub.plan, &self.fmt_plan, 40.0, y + 27.0, 160.0, 14.0, pal.text_dim);
 
             let pct_5h = sub.remaining_pct();
             let frac_5h = if live { sub.remaining_fraction() } else { 0.0 };
@@ -1276,31 +1364,29 @@ impl D2dRenderer {
                 let bh = 24.0;
                 let hb = HitBox { x: bx, y: by, w: bw, h: bh, action: HitAction::Login(sub.id.clone()) };
                 let is_hov = hover_pt.is_some_and(|(hx, hy)| hb.contains(hx, hy));
-                self.fill_rounded(bx, by, bw, bh, 6.0, if is_hov { pal.btn_hover } else { pal.btn_bg });
-                self.draw_text("Iniciar sesión", &self.fmt_btn, bx, by, bw, bh, pal.text_primary);
+                self.fill_rounded_on(rt, bx, by, bw, bh, 12.0, if is_hov { pal.btn_hover } else { pal.btn_bg });
+                self.draw_text_on(rt, "Iniciar sesión", &self.fmt_btn, bx, by, bw, bh, pal.text_primary);
                 hits.push(hb);
             } else {
                 let pct_txt = if live { format!("{pct_5h}%") } else { "--".into() };
-                self.draw_text(&pct_txt, &self.fmt_hero, w - 116.0, y + 12.0, 100.0, 26.0, color_5h);
+                self.draw_text_on(rt, &pct_txt, &self.fmt_hero, w - 116.0, y + 12.0, 100.0, 26.0, color_5h);
             }
 
-            // Row 2: Full-width 5h progress bar
             let bar_x = 16.0;
             let bar_y = y + 51.0;
             let bar_w = w - 32.0;
-            self.fill_rounded(bar_x, bar_y, bar_w, 6.0, 3.0, pal.track);
+            self.fill_rounded_on(rt, bar_x, bar_y, bar_w, 6.0, 3.0, pal.track);
             let fill_w = (bar_w * frac_5h).max(if live && frac_5h > 0.0 { 4.0 } else { 0.0 });
             if fill_w > 0.0 {
-                self.fill_rounded(bar_x, bar_y, fill_w, 6.0, 3.0, color_5h);
+                self.fill_rounded_on(rt, bar_x, bar_y, fill_w, 6.0, 3.0, color_5h);
             }
 
-            // Row 3: Meta left + 7d summary right
             let meta_y = y + 65.0;
             if let Some(err) = &sub.sync_error {
-                self.draw_text(err, &self.fmt_meta, 16.0, meta_y, bar_w * 0.58, 16.0, WARNING);
+                self.draw_text_on(rt, err, &self.fmt_meta, 16.0, meta_y, bar_w * 0.58, 16.0, WARNING);
             } else {
                 let left_txt = format!("5h · {} ({})", sub.reset_countdown_short(now), sub.reset_local_clock());
-                self.draw_text(&left_txt, &self.fmt_meta, 16.0, meta_y, 170.0, 16.0, pal.text_muted);
+                self.draw_text_on(rt, &left_txt, &self.fmt_meta, 16.0, meta_y, 170.0, 16.0, pal.text_muted);
             }
 
             let w7_pct = sub.weekly_remaining_pct();
@@ -1316,16 +1402,15 @@ impl D2dRenderer {
                 },
                 _ => pal.text_dim,
             };
-            self.draw_text(&w7_txt, &self.fmt_meta_bold, w - 156.0, meta_y, 140.0, 16.0, w7_col);
+            self.draw_text_on(rt, &w7_txt, &self.fmt_meta_bold, w - 156.0, meta_y, 140.0, 16.0, w7_col);
 
             y += 90.0;
         }
 
-        // Footer bar (Windows 11 Quick Settings style)
         let foot_y = h - 40.0;
-        self.fill_rect(1.0, foot_y - 1.0, w - 2.0, 1.0, pal.divider);
-        self.fill_rounded(1.0, foot_y, w - 2.0, 39.0, 10.0, pal.footer);
-        self.fill_rect(1.0, foot_y, w - 2.0, 12.0, pal.footer);
+        self.fill_rect_on(rt, 1.0, foot_y - 1.0, w - 2.0, 1.0, pal.divider);
+        self.fill_rounded_on(rt, 1.0, foot_y, w - 2.0, 39.0, 10.0, pal.footer);
+        self.fill_rect_on(rt, 1.0, foot_y, w - 2.0, 12.0, pal.footer);
 
         let status = if syncing {
             "Sincronizando…".to_string()
@@ -1334,9 +1419,8 @@ impl D2dRenderer {
         } else {
             "Sin sincronizar".to_string()
         };
-        self.draw_text(&status, &self.fmt_meta, 16.0, foot_y, 170.0, 40.0, pal.text_dim);
+        self.draw_text_on(rt, &status, &self.fmt_meta, 16.0, foot_y, 170.0, 40.0, pal.text_dim);
 
-        // Footer action buttons: Pin, Refresh, Settings
         let btn_y = foot_y + 7.0;
         let buttons = [
             (w - 102.0, HitAction::TogglePin, 0),
@@ -1347,9 +1431,9 @@ impl D2dRenderer {
             let hb = HitBox { x: bx, y: btn_y, w: 26.0, h: 26.0, action };
             let is_hov = hover_pt.is_some_and(|(hx, hy)| hb.contains(hx, hy));
             if kind == 0 && pinned {
-                self.fill_rounded(bx, btn_y, 26.0, 26.0, 6.0, pal.active_bg);
+                self.fill_rounded_on(rt, bx, btn_y, 26.0, 26.0, 8.0, pal.active_bg);
             } else if is_hov {
-                self.fill_rounded(bx, btn_y, 26.0, 26.0, 6.0, pal.btn_hover);
+                self.fill_rounded_on(rt, bx, btn_y, 26.0, 26.0, 8.0, pal.btn_hover);
             }
             let ic = if (kind == 0 && pinned) || (kind == 1 && syncing) || is_hov {
                 pal.text_primary
@@ -1357,16 +1441,17 @@ impl D2dRenderer {
                 pal.text_muted
             };
             match kind {
-                0 => self.draw_pin_icon(bx + 6.5, btn_y + 6.5, 13.0, ic),
-                1 => self.draw_refresh_icon(bx + 6.5, btn_y + 6.5, 13.0, ic),
-                _ => self.draw_settings_icon(bx + 6.5, btn_y + 6.5, 13.0, ic),
+                0 => self.draw_pin_icon_on(rt, bx + 6.5, btn_y + 6.5, 13.0, ic),
+                1 => self.draw_refresh_icon_on(rt, bx + 6.5, btn_y + 6.5, 13.0, ic),
+                _ => self.draw_settings_icon_on(rt, bx + 6.5, btn_y + 6.5, 13.0, ic),
             }
             hits.push(hb);
         }
     }
 
-    fn draw_toggle(
+    fn draw_toggle_on(
         &self,
+        rt: &ID2D1RenderTarget,
         x: f32,
         y: f32,
         on: bool,
@@ -1376,14 +1461,15 @@ impl D2dRenderer {
     ) {
         let tw = 34.0;
         let th = 18.0;
-        self.fill_rounded(x, y, tw, th, 9.0, if on { pal.toggle_on } else { pal.toggle_off });
+        self.fill_rounded_on(rt, x, y, tw, th, 9.0, if on { pal.toggle_on } else { pal.toggle_off });
         let kx = if on { x + tw - 16.0 } else { x + 2.0 };
-        self.fill_rounded(kx, y + 2.0, 14.0, 14.0, 7.0, pal.toggle_knob);
+        self.fill_rounded_on(rt, kx, y + 2.0, 14.0, 14.0, 7.0, pal.toggle_knob);
         hits.push(HitBox { x, y, w: tw, h: th, action });
     }
 
-    fn draw_segmented(
+    fn draw_segmented_on(
         &self,
+        rt: &ID2D1RenderTarget,
         right_x: f32,
         y: f32,
         items: &[(&str, bool, HitAction)],
@@ -1400,7 +1486,7 @@ impl D2dRenderer {
         }
         total_w -= 2.0;
         let gx = right_x - total_w;
-        self.fill_rounded(gx, y, total_w, 24.0, 7.0, pal.btn_bg);
+        self.fill_rounded_on(rt, gx, y, total_w, 24.0, 8.0, pal.btn_bg);
 
         let mut cx = gx + 2.0;
         for (i, (lbl, active, action)) in items.iter().enumerate() {
@@ -1408,11 +1494,12 @@ impl D2dRenderer {
             let hb = HitBox { x: cx, y: y + 2.0, w: bw, h: 20.0, action: action.clone() };
             let is_hov = hover_pt.is_some_and(|(hx, hy)| hb.contains(hx, hy));
             if *active {
-                self.fill_rounded(cx, y + 2.0, bw, 20.0, 5.0, pal.active_bg);
+                self.fill_rounded_on(rt, cx, y + 2.0, bw, 20.0, 6.0, pal.active_bg);
             } else if is_hov {
-                self.fill_rounded(cx, y + 2.0, bw, 20.0, 5.0, pal.btn_hover);
+                self.fill_rounded_on(rt, cx, y + 2.0, bw, 20.0, 6.0, pal.btn_hover);
             }
-            self.draw_text(
+            self.draw_text_on(
+                rt,
                 lbl,
                 &self.fmt_btn,
                 cx,
@@ -1426,8 +1513,9 @@ impl D2dRenderer {
         }
     }
 
-    fn draw_settings_content(
+    fn draw_settings_content_on(
         &self,
+        rt: &ID2D1RenderTarget,
         config: &AppConfig,
         pal: &Palette,
         autostart: bool,
@@ -1437,40 +1525,38 @@ impl D2dRenderer {
         h: f32,
         hits: &mut Vec<HitBox>,
     ) {
-        // Header (44px)
         let back_hb = HitBox { x: 12.0, y: 9.0, w: 26.0, h: 26.0, action: HitAction::CloseSettings };
         if hover_pt.is_some_and(|(hx, hy)| back_hb.contains(hx, hy)) {
-            self.fill_rounded(12.0, 9.0, 26.0, 26.0, 6.0, pal.btn_hover);
+            self.fill_rounded_on(rt, 12.0, 9.0, 26.0, 26.0, 8.0, pal.btn_hover);
         }
-        self.draw_back_icon(18.5, 15.5, 13.0, pal.text_primary);
+        self.draw_back_icon_on(rt, 18.5, 15.5, 13.0, pal.text_primary);
         hits.push(back_hb);
 
-        self.draw_text("Ajustes", &self.fmt_name, 44.0, 0.0, 140.0, 44.0, pal.text_primary);
+        self.draw_text_on(rt, "Ajustes", &self.fmt_name, 44.0, 0.0, 140.0, 44.0, pal.text_primary);
 
         let done_hb = HitBox { x: w - 64.0, y: 10.0, w: 48.0, h: 24.0, action: HitAction::SettingsDone };
         let done_hov = hover_pt.is_some_and(|(hx, hy)| done_hb.contains(hx, hy));
-        self.fill_rounded(w - 64.0, 10.0, 48.0, 24.0, 6.0, if done_hov { pal.btn_hover } else { pal.btn_bg });
-        self.draw_text("Listo", &self.fmt_btn, w - 64.0, 10.0, 48.0, 24.0, pal.text_primary);
+        self.fill_rounded_on(rt, w - 64.0, 10.0, 48.0, 24.0, 12.0, if done_hov { pal.btn_hover } else { pal.btn_bg });
+        self.draw_text_on(rt, "Listo", &self.fmt_btn, w - 64.0, 10.0, 48.0, 24.0, pal.text_primary);
         hits.push(done_hb);
 
-        // Divider
-        self.fill_rect(1.0, 44.0, w - 2.0, 1.0, pal.divider);
+        self.fill_rect_on(rt, 1.0, 44.0, w - 2.0, 1.0, pal.divider);
 
-        // General Section
         let mut y = 55.0;
-        self.draw_text("GENERAL", &self.fmt_section, 16.0, y, 120.0, 14.0, pal.text_dim);
+        self.draw_text_on(rt, "GENERAL", &self.fmt_section, 16.0, y, 120.0, 14.0, pal.text_dim);
         y += 22.0;
 
-        self.draw_text("Iniciar con Windows", &self.fmt_label, 16.0, y, 160.0, 24.0, pal.text_primary);
-        self.draw_toggle(w - 50.0, y + 3.0, autostart, pal, HitAction::ToggleAutostart, hits);
+        self.draw_text_on(rt, "Iniciar con Windows", &self.fmt_label, 16.0, y, 160.0, 24.0, pal.text_primary);
+        self.draw_toggle_on(rt, w - 50.0, y + 3.0, autostart, pal, HitAction::ToggleAutostart, hits);
         y += 30.0;
 
-        self.draw_text("Noticias en barra", &self.fmt_label, 16.0, y, 160.0, 24.0, pal.text_primary);
-        self.draw_toggle(w - 50.0, y + 3.0, config.show_news, pal, HitAction::ToggleNews, hits);
+        self.draw_text_on(rt, "Noticias en barra", &self.fmt_label, 16.0, y, 160.0, 24.0, pal.text_primary);
+        self.draw_toggle_on(rt, w - 50.0, y + 3.0, config.show_news, pal, HitAction::ToggleNews, hits);
         y += 30.0;
 
-        self.draw_text("Posición", &self.fmt_label, 16.0, y, 120.0, 24.0, pal.text_primary);
-        self.draw_segmented(
+        self.draw_text_on(rt, "Posición", &self.fmt_label, 16.0, y, 120.0, 24.0, pal.text_primary);
+        self.draw_segmented_on(
+            rt,
             w - 16.0,
             y,
             &[
@@ -1483,8 +1569,9 @@ impl D2dRenderer {
         );
         y += 30.0;
 
-        self.draw_text("Tema", &self.fmt_label, 16.0, y, 100.0, 24.0, pal.text_primary);
-        self.draw_segmented(
+        self.draw_text_on(rt, "Tema", &self.fmt_label, 16.0, y, 100.0, 24.0, pal.text_primary);
+        self.draw_segmented_on(
+            rt,
             w - 16.0,
             y,
             &[
@@ -1498,8 +1585,9 @@ impl D2dRenderer {
         );
         y += 30.0;
 
-        self.draw_text("Tamaño", &self.fmt_label, 16.0, y, 120.0, 24.0, pal.text_primary);
-        self.draw_segmented(
+        self.draw_text_on(rt, "Tamaño", &self.fmt_label, 16.0, y, 120.0, 24.0, pal.text_primary);
+        self.draw_segmented_on(
+            rt,
             w - 16.0,
             y,
             &[
@@ -1513,9 +1601,10 @@ impl D2dRenderer {
         );
         y += 30.0;
 
-        self.draw_text("Sincronizar", &self.fmt_label, 16.0, y, 100.0, 24.0, pal.text_primary);
+        self.draw_text_on(rt, "Sincronizar", &self.fmt_label, 16.0, y, 100.0, 24.0, pal.text_primary);
         let iv = config.sync_interval_secs;
-        self.draw_segmented(
+        self.draw_segmented_on(
+            rt,
             w - 16.0,
             y,
             &[
@@ -1530,19 +1619,18 @@ impl D2dRenderer {
         );
         y += 34.0;
 
-        // Divider
-        self.fill_rect(1.0, y, w - 2.0, 1.0, pal.divider);
+        self.fill_rect_on(rt, 1.0, y, w - 2.0, 1.0, pal.divider);
         y += 10.0;
 
-        // Providers section
-        self.draw_text("PROVEEDORES", &self.fmt_section, 16.0, y, 140.0, 14.0, pal.text_dim);
+        self.draw_text_on(rt, "PROVEEDORES", &self.fmt_section, 16.0, y, 140.0, 14.0, pal.text_dim);
         y += 22.0;
 
         for sub in &config.subscriptions {
             let accent = Rgba::from_hex(&sub.accent_hex, HEALTHY);
-            self.draw_provider_icon(&sub.icon, 16.0, y + 5.0, 14.0, accent);
-            self.draw_text(&sub.name, &self.fmt_label, 38.0, y, 160.0, 24.0, pal.text_primary);
-            self.draw_toggle(
+            self.draw_provider_icon_on(rt, &sub.icon, 16.0, y + 5.0, 14.0, accent);
+            self.draw_text_on(rt, &sub.name, &self.fmt_label, 38.0, y, 160.0, 24.0, pal.text_primary);
+            self.draw_toggle_on(
+                rt,
                 w - 50.0,
                 y + 3.0,
                 sub.enabled,
@@ -1554,15 +1642,14 @@ impl D2dRenderer {
         }
 
         if let Some(err) = settings_error {
-            self.draw_text(err, &self.fmt_meta, 16.0, y, w - 32.0, 18.0, WARNING);
+            self.draw_text_on(rt, err, &self.fmt_meta, 16.0, y, w - 32.0, 18.0, WARNING);
         }
 
-        // Footer
         let foot_y = h - 38.0;
-        self.fill_rect(1.0, foot_y - 1.0, w - 2.0, 1.0, pal.divider);
-        self.fill_rounded(1.0, foot_y, w - 2.0, 37.0, 10.0, pal.footer);
-        self.fill_rect(1.0, foot_y, w - 2.0, 12.0, pal.footer);
-        let footer_ver = format!("QuotaBar v{} · Direct2D", env!("CARGO_PKG_VERSION"));
-        self.draw_text(&footer_ver, &self.fmt_meta, 16.0, foot_y, w - 32.0, 38.0, pal.text_dim);
+        self.fill_rect_on(rt, 1.0, foot_y - 1.0, w - 2.0, 1.0, pal.divider);
+        self.fill_rounded_on(rt, 1.0, foot_y, w - 2.0, 37.0, 10.0, pal.footer);
+        self.fill_rect_on(rt, 1.0, foot_y, w - 2.0, 12.0, pal.footer);
+        let footer_ver = format!("QuotaBar v{} · Liquid Glass", env!("CARGO_PKG_VERSION"));
+        self.draw_text_on(rt, &footer_ver, &self.fmt_meta, 16.0, foot_y, w - 32.0, 38.0, pal.text_dim);
     }
 }
