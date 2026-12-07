@@ -22,6 +22,22 @@ pub fn claude_creds_path() -> Option<PathBuf> {
     Some(home_dir()?.join(".claude").join(".credentials.json"))
 }
 
+pub fn codex_creds_path() -> Option<PathBuf> {
+    Some(home_dir()?.join(".codex").join("auth.json"))
+}
+
+pub fn login_codex_browser() -> Result<(), String> {
+    let status = Command::new("cmd")
+        .args(["/C", "codex", "login"])
+        .status()
+        .map_err(|_| "Instala codex CLI para iniciar sesión".to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Login de Codex cancelado".into())
+    }
+}
+
 /// StatusNotch's own isolated Claude OAuth token file (no Claude CLI required).
 pub fn app_claude_creds_path() -> Option<PathBuf> {
     let dir = AppConfig::config_path().parent()?.to_path_buf();

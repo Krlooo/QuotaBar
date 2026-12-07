@@ -311,6 +311,146 @@ fn sync_gemini_via_agy(sub: &mut Subscription) {
     sub.sync_error = None;
 }
 
+// ── ChatGPT / Codex OAuth Usage ──────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct CodexAuthFile {
+    tokens: Option<CodexTokens>,
+}
+
+#[derive(Deserialize)]
+struct CodexTokens {
+    access_token: Option<String>,
+    account_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CodexUsageResp {
+    plan_type: Option<String>,
+    rate_limit: Option<CodexRateLimit>,
+}
+
+#[derive(Deserialize)]
+struct CodexRateLimit {
+    primary_window: Option<CodexWindow>,
+    secondary_window: Option<CodexWindow>,
+}
+
+#[derive(Deserialize)]
+struct CodexWindow {
+    used_percent: Option<f64>,
+    reset_at: Option<i64>,
+}
+
+fn sync_codex(sub: &mut Subscription) {
+    let Some(creds_path) = auth::codex_creds_path() else {
+        sub.sync_error = Some("Sin ruta de sesión".into());
+        return;
+    };
+    let Ok(raw) = fs::read_to_string(&creds_path) else {
+        sub.sync_error = Some("Sin sesión · pulsa Login".into());
+        return;
+    };
+    let Ok(parsed) = serde_json::from_str::<CodexAuthFile>(&raw) else {
+        sub.sync_error = Some("Credenciales inválidas · Login".into());
+        return;
+    };
+    let Some(tokens) = parsed.tokens else {
+        sub.sync_error = Some("Sin sesión · pulsa Login".into());
+        return;
+    };
+    let Some(access_token) = tokens.access_token.filter(|t| !t.trim().is_empty()) else {
+        sub.sync_error = Some("Sin token · pulsa Login".into());
+        return;
+    };
+
+    let agent = http_agent();
+    let mut req = agent
+        .get("https://chatgpt.com/backend-api/wham/usage")
+        .header("Authorization", format!("Bearer {access_token}"))
+        .header("Accept", "application/json")
+        .header("User-Agent", "codex-cli/0.1.0");
+    if let Some(acc) = tokens.account_id.as_deref().filter(|a| !a.is_empty()) {
+        req = req.header("ChatGPT-Account-Id", acc);
+    }
+
+    let mut resp = match req.call() {
+        Ok(r) => r,
+        Err(_) => {
+            sub.sync_error = Some("Sin conexión".into());
+            return;
+        }
+    };
+
+    let status = resp.status().as_u16();
+    if status == 401 || status == 403 {
+        sub.sync_error = Some("Sesión expirada · pulsa Login".into());
+        return;
+    }
+    if status == 429 {
+        sub.sync_error = Some("Rate limit · reintento 3m".into());
+        return;
+    }
+    if status >= 400 {
+        sub.sync_error = Some(format!("HTTP {status}"));
+        return;
+    }
+
+    let body = match resp.body_mut().read_to_string() {
+        Ok(b) => b,
+        Err(_) => {
+            sub.sync_error = Some("Error leyendo respuesta".into());
+            return;
+        }
+    };
+
+    let usage: CodexUsageResp = match serde_json::from_str(&body) {
+        Ok(u) => u,
+        Err(_) => {
+            sub.sync_error = Some("Formato inesperado".into());
+            return;
+        }
+    };
+
+    if let Some(plan) = usage.plan_type.as_deref() {
+        let label = match plan.to_ascii_lowercase().as_str() {
+            "plus" => "Plus",
+            "pro" => "Pro",
+            "team" => "Team",
+            "enterprise" => "Enterprise",
+            "free" => "Free",
+            _ => "ChatGPT",
+        };
+        sub.plan = label.into();
+    }
+
+    if let Some(rl) = usage.rate_limit {
+        if let Some(w5) = rl.primary_window {
+            if let Some(used_pct) = w5.used_percent {
+                sub.used = used_pct.clamp(0.0, 100.0);
+                sub.limit = 100.0;
+            }
+            if let Some(ts) = w5.reset_at {
+                sub.next_reset_utc = DateTime::from_timestamp(ts, 0);
+            }
+        }
+        if let Some(w7) = rl.secondary_window {
+            sub.weekly_used = w7.used_percent.map(|u| u.clamp(0.0, 100.0));
+            sub.weekly_reset_utc = w7.reset_at.and_then(|ts| DateTime::from_timestamp(ts, 0));
+            sub.secondary_info = sub
+                .weekly_remaining_pct()
+                .map(|rem| format!("7d: {rem}% libre"));
+        } else {
+            sub.weekly_used = None;
+            sub.weekly_reset_utc = None;
+            sub.secondary_info = None;
+        }
+    }
+
+    sub.last_synced_utc = Some(Utc::now());
+    sub.sync_error = None;
+}
+
 // ── Dispatcher ───────────────────────────────────────────────────────────────
 
 pub fn sync_all(config: &mut AppConfig) {
@@ -320,6 +460,7 @@ pub fn sync_all(config: &mut AppConfig) {
         }
         match sub.source {
             DataSource::ClaudeOAuth => sync_claude(sub),
+            DataSource::CodexOAuth => sync_codex(sub),
             DataSource::GeminiOAuth | DataSource::AntigravityUsage => sync_gemini_via_agy(sub),
             DataSource::LocalFile { ref path } => {
                 if let Ok(raw) = fs::read_to_string(path) {

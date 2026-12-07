@@ -566,6 +566,26 @@ impl D2dRenderer {
                 );
                 draw_star(5.2, 0.5, hi);
             }
+            "codex" | "openai" | "chatgpt" => {
+                // Crisp OpenAI / Codex 6-lobe geometric knot
+                let s = size / 24.0;
+                let cx = x + 12.0 * s;
+                let cy = y + 12.0 * s;
+                let b = self.brush_on(rt, color);
+                let r_outer = 7.4 * s;
+                let r_inner = 3.2 * s;
+                unsafe {
+                    for i in 0..6 {
+                        let a0 = (i as f32) * std::f32::consts::FRAC_PI_3 - std::f32::consts::FRAC_PI_2;
+                        let a1 = a0 + std::f32::consts::FRAC_PI_3;
+                        let p_in = D2D_POINT_2F { x: cx + r_inner * a0.cos(), y: cy + r_inner * a0.sin() };
+                        let p_out0 = D2D_POINT_2F { x: cx + r_outer * (a0 + 0.18).cos(), y: cy + r_outer * (a0 + 0.18).sin() };
+                        let p_out1 = D2D_POINT_2F { x: cx + r_outer * (a1 + 0.18).cos(), y: cy + r_outer * (a1 + 0.18).sin() };
+                        rt.DrawLine(p_in, p_out0, &b, 1.9 * s, &self.stroke_round);
+                        rt.DrawLine(p_out0, p_out1, &b, 1.9 * s, &self.stroke_round);
+                    }
+                }
+            }
             _ => {
                 let s = size / 24.0;
                 let p = |vx: f32, vy: f32| D2D_POINT_2F { x: x + vx * s, y: y + vy * s };

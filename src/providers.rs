@@ -16,6 +16,7 @@ pub enum UsageLevel {
 pub enum DataSource {
     ClaudeOAuth,
     AntigravityUsage,
+    CodexOAuth,
     /// Legacy alias kept so existing config.json files seamlessly use `agy usage --json`.
     GeminiOAuth,
     LocalFile { path: String },
@@ -230,6 +231,7 @@ impl Default for AppConfig {
                     enabled: true,
                     source: DataSource::AntigravityUsage,
                 },
+                Self::default_codex_sub(),
             ],
             dock_display: None,
             dock_x_ratio: None,
@@ -247,6 +249,26 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn default_codex_sub() -> Subscription {
+        Subscription {
+            id: "codex".into(),
+            name: "Codex".into(),
+            plan: "5h".into(),
+            icon: "codex".into(),
+            accent_hex: "#10A37F".into(),
+            used: 0.0,
+            limit: 100.0,
+            next_reset_utc: None,
+            weekly_used: None,
+            weekly_reset_utc: None,
+            secondary_info: None,
+            last_synced_utc: None,
+            sync_error: None,
+            enabled: true,
+            source: DataSource::CodexOAuth,
+        }
+    }
+
     pub fn config_path() -> PathBuf {
         if let Some(dirs) = ProjectDirs::from("dev", "quotabar", "QuotaBar") {
             return dirs.config_dir().join("config.json");
@@ -257,7 +279,11 @@ impl AppConfig {
     pub fn load_or_create() -> (Self, PathBuf) {
         let path = Self::config_path();
         if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
+            if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
+                if !cfg.subscriptions.iter().any(|s| s.id == "codex") {
+                    cfg.subscriptions.push(Self::default_codex_sub());
+                    let _ = cfg.save(&path);
+                }
                 return (cfg, path);
             }
         }

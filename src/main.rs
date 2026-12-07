@@ -789,6 +789,7 @@ impl App {
         std::thread::spawn(move || {
             let res = match source {
                 DataSource::ClaudeOAuth => auth::login_claude_browser(),
+                DataSource::CodexOAuth => auth::login_codex_browser(),
                 DataSource::GeminiOAuth | DataSource::AntigravityUsage => auth::login_agy_browser(),
                 DataSource::LocalFile { .. } => Ok(()),
             };
