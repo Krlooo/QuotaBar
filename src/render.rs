@@ -7,17 +7,19 @@ use crate::updater::UpdateNotice;
 use chrono::{DateTime, Local, Utc};
 use windows::Win32::Foundation::{HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_POINT_2F, D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
-    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT,
+    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
     D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
+    D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
     D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_2_2,
     D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
     ID2D1DCRenderTarget, ID2D1Device, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1,
     ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
@@ -567,23 +569,67 @@ impl D2dRenderer {
                 draw_star(5.2, 0.5, hi);
             }
             "codex" | "openai" | "chatgpt" => {
-                // Crisp OpenAI / Codex 6-lobe geometric knot
+                // ChatGPT / OpenAI 6-petal interlocking blossom around central hexagon
                 let s = size / 24.0;
                 let cx = x + 12.0 * s;
                 let cy = y + 12.0 * s;
                 let b = self.brush_on(rt, color);
-                let r_outer = 7.4 * s;
-                let r_inner = 3.2 * s;
+
+                let a = 2.35 * s; // inner hexagon apothem
+                let v_y = a / 3.0f32.sqrt(); // inner hex half-edge
+                let h = 4.95 * s; // straight bar height above center
+                let r = 3.75 * s; // petal arc radius
+                let c_x = r - a;
+                let c_y = -h;
+
+                // Next lobe's arc center (+60 deg CW) and exact outer circle intersection M
+                let cos60 = 0.5f32;
+                let sin60 = 3.0f32.sqrt() * 0.5;
+                let c2_x = c_x * cos60 - c_y * sin60;
+                let c2_y = c_x * sin60 + c_y * cos60;
+                let mid_x = (c_x + c2_x) * 0.5;
+                let mid_y = (c_y + c2_y) * 0.5;
+                let d_half = (c_x * c_x + c_y * c_y).sqrt() * 0.5;
+                let out_len = (r * r - d_half * d_half).max(0.0).sqrt();
+                let mid_len = (mid_x * mid_x + mid_y * mid_y).sqrt().max(0.001);
+                let m_x = mid_x + (mid_x / mid_len) * out_len;
+                let m_y = mid_y + (mid_y / mid_len) * out_len;
+
+                // Sweep from left (180 deg) clockwise through top (-90 deg) to M
+                let ang_m = (m_y - c_y).atan2(m_x - c_x);
+                let arc_size = if ang_m >= 0.0 {
+                    D2D1_ARC_SIZE_LARGE
+                } else {
+                    D2D1_ARC_SIZE_SMALL
+                };
+
+                let rot = |lx: f32, ly: f32, ca: f32, sa: f32| D2D_POINT_2F {
+                    x: cx + lx * ca - ly * sa,
+                    y: cy + lx * sa + ly * ca,
+                };
+
                 unsafe {
+                    let Ok(geo) = self.factory.CreatePathGeometry() else { return };
+                    let Ok(sink) = geo.Open() else { return };
                     for i in 0..6 {
-                        let a0 = (i as f32) * std::f32::consts::FRAC_PI_3 - std::f32::consts::FRAC_PI_2;
-                        let a1 = a0 + std::f32::consts::FRAC_PI_3;
-                        let p_in = D2D_POINT_2F { x: cx + r_inner * a0.cos(), y: cy + r_inner * a0.sin() };
-                        let p_out0 = D2D_POINT_2F { x: cx + r_outer * (a0 + 0.18).cos(), y: cy + r_outer * (a0 + 0.18).sin() };
-                        let p_out1 = D2D_POINT_2F { x: cx + r_outer * (a1 + 0.18).cos(), y: cy + r_outer * (a1 + 0.18).sin() };
-                        rt.DrawLine(p_in, p_out0, &b, 1.9 * s, &self.stroke_round);
-                        rt.DrawLine(p_out0, p_out1, &b, 1.9 * s, &self.stroke_round);
+                        let theta = (i as f32) * std::f32::consts::FRAC_PI_3;
+                        let (sa, ca) = theta.sin_cos();
+                        let p0 = rot(-a, v_y, ca, sa);
+                        let p1 = rot(-a, -h, ca, sa);
+                        let p2 = rot(m_x, m_y, ca, sa);
+                        sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink.AddLine(p1);
+                        sink.AddArc(&D2D1_ARC_SEGMENT {
+                            point: p2,
+                            size: D2D_SIZE_F { width: r, height: r },
+                            rotationAngle: 0.0,
+                            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                            arcSize: arc_size,
+                        });
+                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
                     }
+                    let _ = sink.Close();
+                    rt.DrawGeometry(&geo, &b, 1.75 * s, &self.stroke_round);
                 }
             }
             _ => {
