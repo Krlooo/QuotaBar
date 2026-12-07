@@ -166,6 +166,7 @@ pub enum HitAction {
     ToggleNews,
     ToggleLaLiga,
     ToggleLocalLlm,
+    ToggleLocalLlmPower,
     SetDock(DockPosition),
     SetTheme(ThemeMode),
     SetSize(NotchSize),
@@ -952,6 +953,63 @@ impl D2dRenderer {
         }
     }
 
+    fn draw_power_icon_on(
+        &self,
+        rt: &ID2D1RenderTarget,
+        x: f32,
+        y: f32,
+        size: f32,
+        color: Rgba,
+    ) {
+        let cx = x + size * 0.5;
+        let cy = y + size * 0.53;
+        let r = size * 0.34;
+        let stroke_w = (size * 0.13).max(1.3);
+        let d2d_col = D2D1_COLOR_F {
+            r: color.r,
+            g: color.g,
+            b: color.b,
+            a: color.a,
+        };
+        let Ok(br) = (unsafe { rt.CreateSolidColorBrush(&d2d_col, None) }) else {
+            return;
+        };
+        // Open arc (from ~-50 deg to ~230 deg, gap at top)
+        if let Ok(geom) = unsafe { self.factory.CreatePathGeometry() } {
+            if let Ok(sink) = unsafe { geom.Open() } {
+                let steps = 18;
+                let a0 = -std::f32::consts::FRAC_PI_2 + 0.58;
+                let a1 = 1.5 * std::f32::consts::PI - 0.58;
+                unsafe {
+                    let sx = cx + r * a0.cos();
+                    let sy = cy + r * a0.sin();
+                    sink.BeginFigure(D2D_POINT_2F { x: sx, y: sy }, D2D1_FIGURE_BEGIN_HOLLOW);
+                    for i in 1..=steps {
+                        let t = i as f32 / steps as f32;
+                        let a = a0 + (a1 - a0) * t;
+                        sink.AddLine(D2D_POINT_2F {
+                            x: cx + r * a.cos(),
+                            y: cy + r * a.sin(),
+                        });
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    let _ = sink.Close();
+                    rt.DrawGeometry(&geom, &br, stroke_w, &self.stroke_round);
+                }
+            }
+        }
+        // Top vertical power stem
+        unsafe {
+            rt.DrawLine(
+                D2D_POINT_2F { x: cx, y: y + size * 0.14 },
+                D2D_POINT_2F { x: cx, y: cy - size * 0.04 },
+                &br,
+                stroke_w,
+                &self.stroke_round,
+            );
+        }
+    }
+
     fn draw_chip_icon_on(
         &self,
         rt: &ID2D1RenderTarget,
@@ -1039,9 +1097,13 @@ impl D2dRenderer {
 
         let mut cursor_x = quota_w;
         let mut local_llm_box = None;
-        if config.dock_position == DockPosition::Taskbar && config.show_local_llm && local_llm.active {
+        if config.dock_position == DockPosition::Taskbar && config.show_local_llm && local_llm.is_visible() {
             let mx = cursor_x + 8.0;
-            let lbl = local_llm.bar_label();
+            let lbl = match local_llm.phase {
+                LocalLlmPhase::Starting => "Cargando...".to_string(),
+                LocalLlmPhase::Stopping => "Apagando...".to_string(),
+                _ => local_llm.bar_label(),
+            };
             let tw = self.measure_text_width(&lbl, &self.fmt_news).min(190.0);
             let mw = (9.0 + icon_sz + 5.0 + tw + 9.0).ceil();
             local_llm_box = Some((mx, mw));
@@ -1091,10 +1153,11 @@ impl D2dRenderer {
         news: Option<&NewsItem>,
         light_bar: bool,
         hover_zone: BarHoverZone,
+        anim_phase: f32,
         w: f32,
         h: f32,
     ) {
-        self.draw_bar_pill_on(&self.rt, config, laliga, local_llm, news, light_bar, hover_zone, w, h);
+        self.draw_bar_pill_on(&self.rt, config, laliga, local_llm, news, light_bar, hover_zone, anim_phase, w, h);
     }
 
     pub fn draw_bar_pill_on(
@@ -1106,6 +1169,7 @@ impl D2dRenderer {
         news: Option<&NewsItem>,
         light_bar: bool,
         hover_zone: BarHoverZone,
+        anim_phase: f32,
         w: f32,
         h: f32,
     ) {
@@ -1231,29 +1295,68 @@ impl D2dRenderer {
             self.draw_text_on(rt, lbl, &self.fmt_news, lx + 9.0 + icon_sz + 5.0, 0.0, tw + 4.0, h, txt_col);
         }
 
-        // Local LLM live throughput pill (shown only when a local model is loaded)
+        // Local LLM live throughput + power pill
         if let Some((mx, mw)) = local_llm_box {
+            let pulse = 0.5 + 0.5 * (anim_phase * 4.2).sin();
             self.fill_rect_on(rt, mx - 4.0, (h - div_h) * 0.5, 1.0, div_h, div_col);
-            self.fill_rounded_on(
-                rt,
-                mx,
-                0.0,
-                mw,
-                h,
-                6.0,
-                if hover_zone == BarHoverZone::LocalLlm {
-                    hover_bg
+            let pill_bg = if hover_zone == BarHoverZone::LocalLlm {
+                if local_llm.phase == LocalLlmPhase::Offline {
+                    Rgba::new(HEALTHY.r, HEALTHY.g, HEALTHY.b, 0.16)
                 } else {
-                    Rgba::new(0.0, 0.0, 0.0, 0.005)
-                },
-            );
-            let (chip_col, txt_col, filled) = match local_llm.phase {
-                LocalLlmPhase::Generating => (HEALTHY, fg_base, true),
-                LocalLlmPhase::Prefill => (WARNING, fg_base, true),
-                LocalLlmPhase::Idle => (Rgba::hex(0x38BDF8, 0.95), fg_base, false),
+                    hover_bg
+                }
+            } else if local_llm.phase == LocalLlmPhase::Starting {
+                Rgba::new(0.22, 0.74, 0.97, 0.08 + 0.10 * pulse)
+            } else if local_llm.phase == LocalLlmPhase::Stopping {
+                Rgba::new(CRITICAL.r, CRITICAL.g, CRITICAL.b, 0.08 + 0.10 * pulse)
+            } else {
+                Rgba::new(0.0, 0.0, 0.0, 0.005)
             };
-            self.draw_chip_icon_on(rt, mx + 9.0, (h - icon_sz) * 0.5, icon_sz, chip_col, filled);
-            let lbl = local_llm.bar_label();
+            self.fill_rounded_on(rt, mx, 0.0, mw, h, 6.0, pill_bg);
+
+            let muted_fg = if light_bar {
+                Rgba::hex(0x52525E, 0.85)
+            } else {
+                Rgba::hex(0x9A9AA8, 0.82)
+            };
+            let (chip_col, txt_col, filled) = match local_llm.phase {
+                LocalLlmPhase::Generating => (
+                    Rgba::new(HEALTHY.r, HEALTHY.g, HEALTHY.b, 0.68 + 0.32 * pulse),
+                    fg_base,
+                    true,
+                ),
+                LocalLlmPhase::Prefill => (
+                    Rgba::new(WARNING.r, WARNING.g, WARNING.b, 0.70 + 0.30 * pulse),
+                    fg_base,
+                    true,
+                ),
+                LocalLlmPhase::Idle => (Rgba::hex(0x38BDF8, 0.95), fg_base, false),
+                LocalLlmPhase::Starting => (
+                    Rgba::new(0.22, 0.74, 0.97, 0.55 + 0.45 * pulse),
+                    fg_base,
+                    pulse > 0.5,
+                ),
+                LocalLlmPhase::Stopping => (
+                    Rgba::new(CRITICAL.r, CRITICAL.g, CRITICAL.b, 0.55 + 0.45 * pulse),
+                    fg_base,
+                    pulse > 0.5,
+                ),
+                LocalLlmPhase::Offline => {
+                    if hover_zone == BarHoverZone::LocalLlm {
+                        (HEALTHY, fg_base, false)
+                    } else {
+                        (muted_fg, muted_fg, false)
+                    }
+                }
+            };
+
+            if local_llm.phase == LocalLlmPhase::Offline {
+                self.draw_power_icon_on(rt, mx + 9.0, (h - icon_sz) * 0.5, icon_sz, chip_col);
+            } else {
+                self.draw_chip_icon_on(rt, mx + 9.0, (h - icon_sz) * 0.5, icon_sz, chip_col, filled);
+            }
+
+            let lbl = local_llm.bar_label_animated(anim_phase);
             let text_w = (mw - (9.0 + icon_sz + 5.0 + 9.0)).max(20.0);
             let clipped = self.truncate_to_width(&lbl, &self.fmt_news, text_w);
             self.draw_text_on(
@@ -1266,6 +1369,31 @@ impl D2dRenderer {
                 h,
                 txt_col,
             );
+
+            // Animated bottom shimmer line during Starting / Stopping / Prefill
+            if matches!(
+                local_llm.phase,
+                LocalLlmPhase::Starting | LocalLlmPhase::Stopping | LocalLlmPhase::Prefill
+            ) {
+                let bar_col = match local_llm.phase {
+                    LocalLlmPhase::Starting => Rgba::hex(0x38BDF8, 0.92),
+                    LocalLlmPhase::Stopping => CRITICAL,
+                    _ => WARNING,
+                };
+                let track_w = (mw - 12.0).max(12.0);
+                let seg_w = (track_w * 0.34).max(14.0);
+                let travel = (track_w - seg_w).max(0.0);
+                let frac = 0.5 - 0.5 * (anim_phase * 2.8).cos();
+                self.fill_rounded_on(
+                    rt,
+                    mx + 6.0 + travel * frac,
+                    h - 2.5,
+                    seg_w,
+                    2.0,
+                    1.0,
+                    bar_col,
+                );
+            }
         }
 
         if let (Some((nx, nw)), Some(item)) = (news_box, news) {
@@ -1442,8 +1570,12 @@ impl D2dRenderer {
             44.0 + 1.0 + 268.0 + 1.0 + 42.0 + prov_count * 30.0 + err_h + 1.0 + 38.0
         } else {
             let enabled = config.subscriptions.iter().filter(|s| s.enabled).count().max(1) as f32;
-            let llm_h = if config.show_local_llm && local_llm.active {
-                1.0 + if local_llm.gpu.is_some() { 112.0 } else { 92.0 }
+            let llm_h = if config.show_local_llm && local_llm.is_visible() {
+                if local_llm.active {
+                    1.0 + if local_llm.gpu.is_some() { 112.0 } else { 92.0 }
+                } else {
+                    1.0 + 76.0
+                }
             } else {
                 0.0
             };
@@ -1514,6 +1646,7 @@ impl D2dRenderer {
         autostart: bool,
         settings_error: Option<&str>,
         hover_pt: Option<(f32, f32)>,
+        anim_phase: f32,
         w: f32,
         h: f32,
     ) -> Vec<HitBox> {
@@ -1536,7 +1669,9 @@ impl D2dRenderer {
                 &mut hits,
             );
         } else {
-            self.draw_quotas_content_on(rt, config, local_llm, now, &pal, pinned, syncing, hover_pt, w, h, &mut hits);
+            self.draw_quotas_content_on(
+                rt, config, local_llm, now, &pal, pinned, syncing, hover_pt, anim_phase, w, h, &mut hits,
+            );
         }
 
         self.draw_liquid_glass_rim(rt, w, h, radius, light_apps);
@@ -1553,6 +1688,7 @@ impl D2dRenderer {
         pinned: bool,
         syncing: bool,
         hover_pt: Option<(f32, f32)>,
+        anim_phase: f32,
         w: f32,
         h: f32,
         hits: &mut Vec<HitBox>,
@@ -1641,94 +1777,219 @@ impl D2dRenderer {
             y += 90.0;
         }
 
-        // Local LLM live telemetry section (when a local model is loaded)
-        if config.show_local_llm && local_llm.active {
+        // Local LLM live telemetry + power control section
+        if config.show_local_llm && local_llm.is_visible() {
             self.fill_rect_on(rt, 1.0, y, w - 2.0, 1.0, pal.divider);
             y += 1.0;
 
+            let pulse = 0.5 + 0.5 * (anim_phase * 4.2).sin();
             let (accent, phase_lbl, filled) = match local_llm.phase {
-                LocalLlmPhase::Generating => (HEALTHY, "Generando", true),
-                LocalLlmPhase::Prefill => (WARNING, "Prefill", true),
+                LocalLlmPhase::Generating => (
+                    Rgba::new(HEALTHY.r, HEALTHY.g, HEALTHY.b, 0.72 + 0.28 * pulse),
+                    "Generando",
+                    true,
+                ),
+                LocalLlmPhase::Prefill => (
+                    Rgba::new(WARNING.r, WARNING.g, WARNING.b, 0.72 + 0.28 * pulse),
+                    "Prefill",
+                    true,
+                ),
                 LocalLlmPhase::Idle => (Rgba::hex(0x38BDF8, 1.0), "En reposo", false),
+                LocalLlmPhase::Starting => (
+                    Rgba::new(0.22, 0.74, 0.97, 0.60 + 0.40 * pulse),
+                    "Iniciando…",
+                    pulse > 0.5,
+                ),
+                LocalLlmPhase::Stopping => (
+                    Rgba::new(CRITICAL.r, CRITICAL.g, CRITICAL.b, 0.60 + 0.40 * pulse),
+                    "Apagando…",
+                    pulse > 0.5,
+                ),
+                LocalLlmPhase::Offline => (pal.text_dim, "Apagado", false),
             };
             self.draw_chip_icon_on(rt, 16.0, y + 17.0, 16.0, accent, filled);
 
-            let title = self.truncate_to_width(&local_llm.model_name, &self.fmt_name, 168.0);
-            self.draw_text_on(rt, &title, &self.fmt_name, 40.0, y + 11.0, 172.0, 18.0, pal.text_primary);
+            let display_name = if local_llm.model_name.is_empty() {
+                "Qwen4-35B-A3B"
+            } else {
+                &local_llm.model_name
+            };
+            let title_max_w = if local_llm.active { 136.0 } else { 165.0 };
+            let title = self.truncate_to_width(display_name, &self.fmt_name, title_max_w);
+            self.draw_text_on(rt, &title, &self.fmt_name, 40.0, y + 11.0, title_max_w + 4.0, 18.0, pal.text_primary);
 
-            let mut sub_parts = vec![local_llm.backend.clone()];
-            if !local_llm.quant.is_empty() {
-                sub_parts.push(local_llm.quant.clone());
-            }
-            if let Some(gb) = local_llm.model_size_gb {
-                sub_parts.push(format!("{gb:.1} GB"));
-            }
-            let sub_txt = sub_parts.join(" · ");
+            let sub_txt = if local_llm.active {
+                let mut sub_parts = vec![local_llm.backend.clone()];
+                if !local_llm.quant.is_empty() {
+                    sub_parts.push(local_llm.quant.clone());
+                }
+                if let Some(gb) = local_llm.model_size_gb {
+                    sub_parts.push(format!("{gb:.1} GB"));
+                }
+                sub_parts.join(" · ")
+            } else {
+                match local_llm.phase {
+                    LocalLlmPhase::Starting => "PolyStrata · 400K + visión".into(),
+                    LocalLlmPhase::Stopping => "Liberando VRAM y RAM…".into(),
+                    _ => "PolyStrata · Local".into(),
+                }
+            };
             self.draw_text_on(rt, &sub_txt, &self.fmt_plan, 40.0, y + 27.0, 175.0, 14.0, pal.text_dim);
 
-            let hero_txt = match local_llm.phase {
-                LocalLlmPhase::Generating => local_llm
-                    .gen_tps
-                    .map(|t| format!("{t:.1} t/s"))
-                    .unwrap_or_else(|| "gen…".into()),
-                LocalLlmPhase::Prefill => local_llm
-                    .prompt_tps
-                    .map(|p| format!("{p:.0} pp/s"))
-                    .unwrap_or_else(|| "prefill".into()),
-                LocalLlmPhase::Idle => local_llm
-                    .gen_tps
-                    .map(|t| format!("{t:.1} t/s"))
-                    .unwrap_or_else(|| "Listo".into()),
-            };
-            self.draw_text_on(rt, &hero_txt, &self.fmt_hero, w - 126.0, y + 12.0, 110.0, 26.0, accent);
-
-            // Context utilization bar
-            let bar_x = 16.0;
-            let bar_y = y + 51.0;
-            let bar_w = w - 32.0;
-            self.fill_rounded_on(rt, bar_x, bar_y, bar_w, 6.0, 3.0, pal.track);
-            let ctx_frac = if local_llm.ctx_max > 0 {
-                (local_llm.ctx_used as f32 / local_llm.ctx_max as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let fill_w = (bar_w * ctx_frac).max(if local_llm.ctx_used > 0 { 4.0 } else { 0.0 });
-            if fill_w > 0.0 {
-                self.fill_rounded_on(rt, bar_x, bar_y, fill_w, 6.0, 3.0, accent);
+            // Power toggle button (top right)
+            if local_llm.can_control {
+                if local_llm.active {
+                    // Compact power button at far right; hero tok/s sits to its left
+                    let pbtn = HitBox {
+                        x: w - 40.0,
+                        y: y + 12.0,
+                        w: 24.0,
+                        h: 24.0,
+                        action: HitAction::ToggleLocalLlmPower,
+                    };
+                    let hov = hover_pt.is_some_and(|(hx, hy)| pbtn.contains(hx, hy));
+                    let bg = if hov {
+                        Rgba::new(CRITICAL.r, CRITICAL.g, CRITICAL.b, 0.24)
+                    } else {
+                        pal.btn_bg
+                    };
+                    let ic = if hov { CRITICAL } else { pal.text_muted };
+                    self.fill_rounded_on(rt, pbtn.x, pbtn.y, pbtn.w, pbtn.h, 8.0, bg);
+                    self.draw_power_icon_on(rt, pbtn.x + 5.0, pbtn.y + 5.0, 14.0, ic);
+                    hits.push(pbtn);
+                } else {
+                    // Full pill button ("Encender" / "Cargando…" / "Apagando…")
+                    let bw = 88.0;
+                    let pbtn = HitBox {
+                        x: w - 16.0 - bw,
+                        y: y + 12.0,
+                        w: bw,
+                        h: 24.0,
+                        action: HitAction::ToggleLocalLlmPower,
+                    };
+                    let hov = hover_pt.is_some_and(|(hx, hy)| pbtn.contains(hx, hy));
+                    let (bg, border_c, fg_c, label) = match local_llm.phase {
+                        LocalLlmPhase::Starting => (
+                            Rgba::new(0.22, 0.74, 0.97, 0.14 + 0.10 * pulse),
+                            Rgba::hex(0x38BDF8, 0.55),
+                            Rgba::hex(0x38BDF8, 1.0),
+                            "Cargando…",
+                        ),
+                        LocalLlmPhase::Stopping => (
+                            Rgba::new(CRITICAL.r, CRITICAL.g, CRITICAL.b, 0.14 + 0.10 * pulse),
+                            Rgba::new(CRITICAL.r, CRITICAL.g, CRITICAL.b, 0.55),
+                            CRITICAL,
+                            "Apagando…",
+                        ),
+                        _ => (
+                            if hov {
+                                Rgba::new(HEALTHY.r, HEALTHY.g, HEALTHY.b, 0.26)
+                            } else {
+                                Rgba::new(HEALTHY.r, HEALTHY.g, HEALTHY.b, 0.14)
+                            },
+                            Rgba::new(HEALTHY.r, HEALTHY.g, HEALTHY.b, if hov { 0.85 } else { 0.45 }),
+                            HEALTHY,
+                            "Encender",
+                        ),
+                    };
+                    self.fill_rounded_on(rt, pbtn.x, pbtn.y, pbtn.w, pbtn.h, 12.0, bg);
+                    self.stroke_rounded_on(rt, pbtn.x, pbtn.y, pbtn.w, pbtn.h, 12.0, 0.9, border_c);
+                    self.draw_power_icon_on(rt, pbtn.x + 8.0, pbtn.y + 5.0, 14.0, fg_c);
+                    self.draw_text_on(rt, label, &self.fmt_btn, pbtn.x + 22.0, pbtn.y, pbtn.w - 26.0, pbtn.h, fg_c);
+                    hits.push(pbtn);
+                }
             }
 
-            let meta_y = y + 65.0;
-            let ctx_txt = if local_llm.ctx_max > 0 {
-                format!(
-                    "{phase_lbl} · {} / {} ctx",
-                    Self::format_k_tokens(local_llm.ctx_used),
-                    Self::format_k_tokens(local_llm.ctx_max)
-                )
-            } else {
-                phase_lbl.to_string()
-            };
-            self.draw_text_on(rt, &ctx_txt, &self.fmt_meta, 16.0, meta_y, 195.0, 16.0, pal.text_muted);
+            if local_llm.active {
+                let hero_txt = match local_llm.phase {
+                    LocalLlmPhase::Generating => local_llm
+                        .gen_tps
+                        .map(|t| format!("{t:.1} t/s"))
+                        .unwrap_or_else(|| "gen…".into()),
+                    LocalLlmPhase::Prefill => local_llm
+                        .prompt_tps
+                        .map(|p| format!("{p:.0} pp/s"))
+                        .unwrap_or_else(|| "prefill".into()),
+                    LocalLlmPhase::Idle => local_llm
+                        .gen_tps
+                        .map(|t| format!("{t:.1} t/s"))
+                        .unwrap_or_else(|| "Listo".into()),
+                    _ => String::new(),
+                };
+                let hero_x = if local_llm.can_control { w - 150.0 } else { w - 126.0 };
+                self.draw_text_on(rt, &hero_txt, &self.fmt_hero, hero_x, y + 12.0, 106.0, 26.0, accent);
 
-            let right_meta = if let Some(pp) = local_llm.prompt_tps {
-                format!("PP {pp:.0} t/s")
-            } else if local_llm.decoded_tokens > 0 {
-                format!("{} tok", local_llm.decoded_tokens)
-            } else {
-                String::new()
-            };
-            if !right_meta.is_empty() {
-                self.draw_text_on(rt, &right_meta, &self.fmt_meta_bold, w - 126.0, meta_y, 110.0, 16.0, pal.text_muted);
-            }
+                // Context utilization bar
+                let bar_x = 16.0;
+                let bar_y = y + 51.0;
+                let bar_w = w - 32.0;
+                self.fill_rounded_on(rt, bar_x, bar_y, bar_w, 6.0, 3.0, pal.track);
+                let ctx_frac = if local_llm.ctx_max > 0 {
+                    (local_llm.ctx_used as f32 / local_llm.ctx_max as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let fill_w = (bar_w * ctx_frac).max(if local_llm.ctx_used > 0 { 4.0 } else { 0.0 });
+                if fill_w > 0.0 {
+                    self.fill_rounded_on(rt, bar_x, bar_y, fill_w, 6.0, 3.0, accent);
+                }
 
-            if let Some(gpu) = &local_llm.gpu {
-                let gpu_y = y + 85.0;
-                let vram_used_gb = gpu.vram_used_mb / 1024.0;
-                let vram_total_gb = gpu.vram_total_mb / 1024.0;
-                let left_gpu = format!("{} · {vram_used_gb:.1}/{vram_total_gb:.1} GB", gpu.name);
-                self.draw_text_on(rt, &left_gpu, &self.fmt_meta, 16.0, gpu_y, 185.0, 16.0, pal.text_dim);
-                let right_gpu = format!("{}% · {}°C · {:.0}W", gpu.util_pct, gpu.temp_c, gpu.power_w);
-                let gpu_col = if gpu.temp_c >= 82 { WARNING } else { pal.text_dim };
-                self.draw_text_on(rt, &right_gpu, &self.fmt_meta_bold, w - 136.0, gpu_y, 120.0, 16.0, gpu_col);
+                let meta_y = y + 65.0;
+                let ctx_txt = if local_llm.ctx_max > 0 {
+                    format!(
+                        "{phase_lbl} · {} / {} ctx",
+                        Self::format_k_tokens(local_llm.ctx_used),
+                        Self::format_k_tokens(local_llm.ctx_max)
+                    )
+                } else {
+                    phase_lbl.to_string()
+                };
+                self.draw_text_on(rt, &ctx_txt, &self.fmt_meta, 16.0, meta_y, 195.0, 16.0, pal.text_muted);
+
+                let right_meta = if let Some(pp) = local_llm.prompt_tps {
+                    format!("PP {pp:.0} t/s")
+                } else if local_llm.decoded_tokens > 0 {
+                    format!("{} tok", local_llm.decoded_tokens)
+                } else {
+                    String::new()
+                };
+                if !right_meta.is_empty() {
+                    self.draw_text_on(rt, &right_meta, &self.fmt_meta_bold, w - 126.0, meta_y, 110.0, 16.0, pal.text_muted);
+                }
+
+                if let Some(gpu) = &local_llm.gpu {
+                    let gpu_y = y + 85.0;
+                    let vram_used_gb = gpu.vram_used_mb / 1024.0;
+                    let vram_total_gb = gpu.vram_total_mb / 1024.0;
+                    let left_gpu = format!("{} · {vram_used_gb:.1}/{vram_total_gb:.1} GB", gpu.name);
+                    self.draw_text_on(rt, &left_gpu, &self.fmt_meta, 16.0, gpu_y, 185.0, 16.0, pal.text_dim);
+                    let right_gpu = format!("{}% · {}°C · {:.0}W", gpu.util_pct, gpu.temp_c, gpu.power_w);
+                    let gpu_col = if gpu.temp_c >= 82 { WARNING } else { pal.text_dim };
+                    self.draw_text_on(rt, &right_gpu, &self.fmt_meta_bold, w - 136.0, gpu_y, 120.0, 16.0, gpu_col);
+                }
+            } else {
+                // Offline / Starting / Stopping compact card with animated indeterminate bar
+                let bar_x = 16.0;
+                let bar_y = y + 48.0;
+                let bar_w = w - 32.0;
+                self.fill_rounded_on(rt, bar_x, bar_y, bar_w, 5.0, 2.5, pal.track);
+                if local_llm.is_busy_transition() {
+                    let seg_w = bar_w * 0.34;
+                    let travel = bar_w - seg_w;
+                    let frac = 0.5 - 0.5 * (anim_phase * 2.8).cos();
+                    self.fill_rounded_on(rt, bar_x + travel * frac, bar_y, seg_w, 5.0, 2.5, accent);
+                }
+                let note = local_llm.status_note.as_deref().unwrap_or(match local_llm.phase {
+                    LocalLlmPhase::Starting => "Cargando modelo en VRAM/RAM (~15 s)…",
+                    LocalLlmPhase::Stopping => "Cerrando PolyStrata y liberando VRAM…",
+                    _ => "Apagado · Pulsa Encender para iniciar Qwen4",
+                });
+                let note_col = if local_llm.status_note.as_deref().is_some_and(|n| n.starts_with("Error")) {
+                    CRITICAL
+                } else {
+                    pal.text_muted
+                };
+                self.draw_text_on(rt, note, &self.fmt_meta, 16.0, y + 57.0, w - 32.0, 16.0, note_col);
             }
         }
 

@@ -15,7 +15,7 @@ mod updater;
 
 use chrono::{DateTime, Utc};
 use laliga::LaLigaStatus;
-use local_llm::{LocalLlmStatus, LocalLlmTracker};
+use local_llm::{LocalLlmPhase, LocalLlmStatus, LocalLlmTracker};
 use news::NewsItem;
 use providers::{AppConfig, DataSource, DockPosition, ThemeMode};
 use render::{BarHoverZone, D2dRenderer, DCompBarSurface, HitAction, HitBox};
@@ -70,10 +70,12 @@ const WM_UPDATE_READY: u32 = WM_APP + 4;
 const WM_LALIGA_DONE: u32 = WM_APP + 5;
 const WM_WARP_DONE: u32 = WM_APP + 6;
 const WM_LOCAL_LLM_DONE: u32 = WM_APP + 7;
+const WM_LOCAL_LLM_ACTION_DONE: u32 = WM_APP + 8;
 
 const CMD_SETTINGS: usize = 1001;
 const CMD_SYNC: usize = 1002;
 const CMD_QUIT: usize = 1003;
+const CMD_TOGGLE_LLM: usize = 1004;
 
 const TIMER_ZORDER: usize = 1;
 const TIMER_HOVER_CLOSE: usize = 2;
@@ -83,6 +85,7 @@ const TIMER_UPDATE_INIT: usize = 5;
 const TIMER_UPDATE_PERIODIC: usize = 6;
 const TIMER_WARP: usize = 7;
 const TIMER_LOCAL_LLM: usize = 8;
+const TIMER_ANIM: usize = 9;
 
 struct SyncResult {
     config: AppConfig,
@@ -122,6 +125,10 @@ struct App {
     local_llm_tracker: Arc<Mutex<LocalLlmTracker>>,
     pending_local_llm: Arc<Mutex<Option<LocalLlmStatus>>>,
     local_llm_polling: Arc<std::sync::atomic::AtomicBool>,
+    pending_llm_action: Arc<Mutex<Option<Result<bool, String>>>>,
+    llm_transition_started: Option<Instant>,
+    anim_phase: f32,
+    anim_running: bool,
     news_queue: Vec<NewsItem>,
     pending_news: Arc<Mutex<Option<Vec<NewsItem>>>>,
     pending_sync: Arc<Mutex<Option<SyncResult>>>,
@@ -281,11 +288,11 @@ impl App {
         self.update_notice.is_some()
             && !self.settings_open
             && !self.pinned
-            && self.bar_hover_zone != BarHoverZone::Quotas
+            && !matches!(self.bar_hover_zone, BarHoverZone::Quotas | BarHoverZone::LocalLlm)
     }
 
     fn is_flyout_open(&self) -> bool {
-        self.bar_hover_zone == BarHoverZone::Quotas
+        matches!(self.bar_hover_zone, BarHoverZone::Quotas | BarHoverZone::LocalLlm)
             || self.flyout_hovered
             || self.pinned
             || self.settings_open
@@ -333,11 +340,12 @@ impl App {
             let news = self.current_news().cloned();
             let laliga = self.laliga_status.clone();
             let local_llm = self.local_llm_status.clone();
+            let anim_phase = self.anim_phase;
             if let Some(dcomp) = self.dcomp_bar.as_mut() {
                 let renderer = &self.renderer;
                 let config = &self.config;
                 dcomp.present(pw as u32, ph as u32, dpi, |rt| {
-                    renderer.draw_bar_pill_on(rt, config, &laliga, &local_llm, news.as_ref(), light, zone, lw, lh);
+                    renderer.draw_bar_pill_on(rt, config, &laliga, &local_llm, news.as_ref(), light, zone, anim_phase, lw, lh);
                 });
             }
         } else {
@@ -358,8 +366,9 @@ impl App {
             let zone = self.bar_hover_zone;
             let laliga = self.laliga_status.clone();
             let local_llm = self.local_llm_status.clone();
+            let anim_phase = self.anim_phase;
             self.renderer.present_layered(self.notch_hwnd, x, y, lw, lh, dpi, |r, w, h| {
-                r.draw_bar_pill(&self.config, &laliga, &local_llm, None, light, zone, w, h);
+                r.draw_bar_pill(&self.config, &laliga, &local_llm, None, light, zone, anim_phase, w, h);
             });
         }
     }
@@ -487,6 +496,74 @@ impl App {
         });
     }
 
+    fn sync_anim_timer(&mut self) {
+        let want = self.config.show_local_llm && self.local_llm_status.needs_animation();
+        if want && !self.anim_running {
+            self.anim_running = true;
+            unsafe {
+                let _ = SetTimer(self.notch_hwnd, TIMER_ANIM, 60, None);
+            }
+        } else if !want && self.anim_running {
+            self.anim_running = false;
+            unsafe {
+                let _ = KillTimer(self.notch_hwnd, TIMER_ANIM);
+            }
+        }
+    }
+
+    fn trigger_local_llm_power(&mut self, start: bool) {
+        if self.local_llm_status.is_busy_transition() {
+            return;
+        }
+        let script = local_llm::resolve_start_script(self.config.local_llm_start_script.as_deref());
+        if start && script.is_none() {
+            self.local_llm_status.status_note = Some("Error: falta start-qwen4-polystrata.ps1".into());
+            self.paint_bar();
+            if self.is_flyout_open() {
+                self.paint_flyout();
+            }
+            return;
+        }
+
+        self.llm_transition_started = Some(Instant::now());
+        self.local_llm_status.active = false;
+        self.local_llm_status.can_control = script.is_some();
+        if start {
+            self.local_llm_status.phase = LocalLlmPhase::Starting;
+            self.local_llm_status.status_note = Some("Iniciando PolyStrata (400K + visión)…".into());
+        } else {
+            self.local_llm_status.phase = LocalLlmPhase::Stopping;
+            self.local_llm_status.status_note = Some("Deteniendo PolyStrata y liberando VRAM…".into());
+        }
+
+        self.sync_anim_timer();
+        self.paint_bar();
+        if self.is_flyout_open() && !self.settings_open {
+            self.paint_flyout();
+        }
+
+        let slot = self.pending_llm_action.clone();
+        let target_hwnd = self.notch_hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let res = if start {
+                local_llm::start_local_server(&script.unwrap_or_default()).map(|()| true)
+            } else {
+                local_llm::stop_local_server().map(|()| false)
+            };
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(res);
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(target_hwnd as *mut _),
+                    WM_LOCAL_LLM_ACTION_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
     fn trigger_news_fetch(&mut self) {
         if !self.config.show_news {
             return;
@@ -551,6 +628,7 @@ impl App {
             let autostart = self.autostart;
             let settings_error = self.settings_error.as_deref();
             let hover_pt = self.hover_pt;
+            let anim_phase = self.anim_phase;
             let update_notice = self.update_notice.as_ref();
             dcomp.present(pw as u32, ph as u32, dpi, |rt| {
                 if show_bubble {
@@ -570,6 +648,7 @@ impl App {
                         autostart,
                         settings_error,
                         hover_pt,
+                        anim_phase,
                         lw,
                         lh,
                     );
@@ -798,7 +877,12 @@ impl App {
                 if self.config.show_local_llm {
                     self.trigger_local_llm_poll();
                 }
+                self.sync_anim_timer();
                 self.sync_visibility();
+            }
+            HitAction::ToggleLocalLlmPower => {
+                let start = !self.local_llm_status.active;
+                self.trigger_local_llm_power(start);
             }
             HitAction::SetDock(pos) => {
                 if self.config.dock_position != pos {
@@ -846,8 +930,21 @@ impl App {
 }
 
 fn show_tray_menu(hwnd: HWND) {
+    let (can_ctrl, is_active) = with_app(|app| {
+        (app.local_llm_status.can_control, app.local_llm_status.active)
+    })
+    .unwrap_or((false, false));
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
+        if can_ctrl {
+            let label = if is_active {
+                w!("Apagar Qwen4 local")
+            } else {
+                w!("Encender Qwen4 local")
+            };
+            let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_LLM, label);
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
         let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Ajustes"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_SYNC, w!("Actualizar cuotas"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -894,7 +991,7 @@ unsafe extern "system" fn bar_wnd_proc(
                 let zone = app.zone_at_bar_x(lx);
                 if zone != app.bar_hover_zone {
                     app.bar_hover_zone = zone;
-                    if zone == BarHoverZone::Quotas {
+                    if matches!(zone, BarHoverZone::Quotas | BarHoverZone::LocalLlm) {
                         app.cancel_hover_close();
                         app.sync_visibility();
                     } else {
@@ -927,6 +1024,15 @@ unsafe extern "system" fn bar_wnd_proc(
                         }
                         return None;
                     }
+                    BarHoverZone::LocalLlm => {
+                        if !app.local_llm_status.active
+                            && !app.local_llm_status.is_busy_transition()
+                            && app.local_llm_status.can_control
+                        {
+                            app.trigger_local_llm_power(true);
+                            return None;
+                        }
+                    }
                     _ => {}
                 }
                 if app.settings_open {
@@ -954,6 +1060,12 @@ unsafe extern "system" fn bar_wnd_proc(
                     }
                     BarHoverZone::LaLiga => {
                         app.trigger_laliga_fetch();
+                    }
+                    BarHoverZone::LocalLlm => {
+                        if app.local_llm_status.can_control {
+                            let start = !app.local_llm_status.active;
+                            app.trigger_local_llm_power(start);
+                        }
                     }
                     _ => app.trigger_sync(),
                 }
@@ -992,6 +1104,12 @@ unsafe extern "system" fn bar_wnd_proc(
         WM_COMMAND => {
             let id = wparam.0 & 0xFFFF;
             match id {
+                CMD_TOGGLE_LLM => {
+                    with_app(|app| {
+                        let start = !app.local_llm_status.active;
+                        app.trigger_local_llm_power(start);
+                    });
+                }
                 CMD_SETTINGS => {
                     with_app(|app| app.open_settings());
                 }
@@ -1060,21 +1178,89 @@ unsafe extern "system" fn bar_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_LOCAL_LLM_ACTION_DONE => {
+            with_app(|app| {
+                let res = app.pending_llm_action.lock().ok().and_then(|mut g| g.take());
+                if let Some(Err(err)) = res {
+                    app.llm_transition_started = None;
+                    app.local_llm_status.active = false;
+                    app.local_llm_status.phase = LocalLlmPhase::Offline;
+                    app.local_llm_status.status_note = Some(format!("Error: {err}"));
+                    app.sync_anim_timer();
+                    app.paint_bar();
+                    if app.is_flyout_open() && !app.settings_open {
+                        app.paint_flyout();
+                    }
+                } else if let Some(Ok(started)) = res {
+                    if !started {
+                        app.trigger_local_llm_poll();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_LOCAL_LLM_DONE => {
             with_app(|app| {
                 let res = app.pending_local_llm.lock().ok().and_then(|mut g| g.take());
-                if let Some(st) = res {
+                if let Some(mut st) = res {
+                    let can_ctrl = local_llm::resolve_start_script(
+                        app.config.local_llm_start_script.as_deref(),
+                    )
+                    .is_some();
+                    st.can_control = can_ctrl;
+
+                    let prev_phase = app.local_llm_status.phase;
                     let was_active = app.local_llm_status.active;
+
+                    if prev_phase == LocalLlmPhase::Starting {
+                        if st.active {
+                            app.llm_transition_started = None;
+                        } else if app
+                            .llm_transition_started
+                            .is_some_and(|t| t.elapsed() < Duration::from_secs(90))
+                        {
+                            st.phase = LocalLlmPhase::Starting;
+                            st.status_note = app.local_llm_status.status_note.clone();
+                        } else {
+                            app.llm_transition_started = None;
+                            st.phase = LocalLlmPhase::Offline;
+                            st.status_note = Some("Error: tiempo agotado al iniciar".into());
+                        }
+                    } else if prev_phase == LocalLlmPhase::Stopping {
+                        if !st.active {
+                            app.llm_transition_started = None;
+                            st.phase = LocalLlmPhase::Offline;
+                            st.status_note = None;
+                        } else if app
+                            .llm_transition_started
+                            .is_some_and(|t| t.elapsed() < Duration::from_secs(20))
+                        {
+                            st.active = false;
+                            st.phase = LocalLlmPhase::Stopping;
+                            st.status_note = app.local_llm_status.status_note.clone();
+                        } else {
+                            app.llm_transition_started = None;
+                        }
+                    } else if !st.active {
+                        st.phase = LocalLlmPhase::Offline;
+                        st.status_note = app.local_llm_status.status_note.clone();
+                    }
+
                     let changed = was_active != st.active
+                        || app.local_llm_status.can_control != st.can_control
                         || app.local_llm_status.bar_label() != st.bar_label()
                         || app.local_llm_status.phase != st.phase
                         || app.local_llm_status.ctx_used != st.ctx_used
                         || app.local_llm_status.decoded_tokens != st.decoded_tokens;
                     app.local_llm_status = st;
+                    app.sync_anim_timer();
                     if changed {
                         app.paint_bar();
                     }
-                    if app.is_flyout_open() && !app.settings_open && (app.local_llm_status.active || was_active) {
+                    if app.is_flyout_open()
+                        && !app.settings_open
+                        && (app.local_llm_status.is_visible() || was_active)
+                    {
                         app.paint_flyout();
                     }
                 }
@@ -1145,6 +1331,15 @@ unsafe extern "system" fn bar_wnd_proc(
                 TIMER_LOCAL_LLM => {
                     with_app(|app| {
                         app.trigger_local_llm_poll();
+                    });
+                }
+                TIMER_ANIM => {
+                    with_app(|app| {
+                        app.anim_phase = (app.anim_phase + 0.14) % 1000.0;
+                        app.paint_bar();
+                        if app.is_flyout_open() && !app.settings_open && app.local_llm_status.is_visible() {
+                            app.paint_flyout();
+                        }
                     });
                 }
                 TIMER_UPDATE_INIT => {
@@ -1439,6 +1634,7 @@ fn main() {
     let update_notice = updater::take_update_notice();
 
     let (config, config_path) = AppConfig::load_or_create();
+    let can_control_llm = local_llm::resolve_start_script(config.local_llm_start_script.as_deref()).is_some();
     let app = App {
         renderer,
         dcomp_bar,
@@ -1468,10 +1664,17 @@ fn main() {
         pending_laliga: Arc::new(Mutex::new(None)),
         pending_warp: Arc::new(Mutex::new(None)),
         warp_polling: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        local_llm_status: LocalLlmStatus::default(),
+        local_llm_status: LocalLlmStatus {
+            can_control: can_control_llm,
+            ..Default::default()
+        },
         local_llm_tracker: Arc::new(Mutex::new(LocalLlmTracker::default())),
         pending_local_llm: Arc::new(Mutex::new(None)),
         local_llm_polling: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        pending_llm_action: Arc::new(Mutex::new(None)),
+        llm_transition_started: None,
+        anim_phase: 0.0,
+        anim_running: false,
         news_queue: Vec::new(),
         pending_news: Arc::new(Mutex::new(None)),
         pending_sync: Arc::new(Mutex::new(None)),

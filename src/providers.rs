@@ -188,6 +188,8 @@ pub struct AppConfig {
     pub show_laliga: bool,
     #[serde(default = "default_true")]
     pub show_local_llm: bool,
+    #[serde(default)]
+    pub local_llm_start_script: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -239,6 +241,7 @@ impl Default for AppConfig {
             show_news: false,
             show_laliga: true,
             show_local_llm: true,
+            local_llm_start_script: None,
         }
     }
 }

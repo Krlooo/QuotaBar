@@ -7,10 +7,15 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(target_os = "windows")]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LocalLlmPhase {
     #[default]
+    Offline,
+    Starting,
+    Stopping,
     Idle,
     Prefill,
     Generating,
@@ -29,6 +34,7 @@ pub struct GpuStats {
 #[derive(Debug, Clone, Default)]
 pub struct LocalLlmStatus {
     pub active: bool,
+    pub can_control: bool,
     pub backend: String,
     pub model_name: String,
     pub quant: String,
@@ -40,11 +46,33 @@ pub struct LocalLlmStatus {
     pub ctx_max: u64,
     pub decoded_tokens: u64,
     pub gpu: Option<GpuStats>,
+    pub status_note: Option<String>,
 }
 
 impl LocalLlmStatus {
+    pub fn is_busy_transition(&self) -> bool {
+        matches!(self.phase, LocalLlmPhase::Starting | LocalLlmPhase::Stopping)
+    }
+
+    pub fn needs_animation(&self) -> bool {
+        matches!(
+            self.phase,
+            LocalLlmPhase::Starting
+                | LocalLlmPhase::Stopping
+                | LocalLlmPhase::Prefill
+                | LocalLlmPhase::Generating
+        )
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.active || self.is_busy_transition() || self.can_control
+    }
+
     pub fn short_model(&self) -> String {
         let mut s = self.model_name.clone();
+        if s.is_empty() {
+            return "Qwen4".into();
+        }
         if let Some(idx) = s.rfind('/') {
             s = s[idx + 1..].to_string();
         }
@@ -61,8 +89,21 @@ impl LocalLlmStatus {
     }
 
     pub fn bar_label(&self) -> String {
+        self.bar_label_animated(0.0)
+    }
+
+    pub fn bar_label_animated(&self, anim_phase: f32) -> String {
         let name = self.short_model();
+        let dots = match ((anim_phase * 2.5) as usize) % 4 {
+            0 => "",
+            1 => ".",
+            2 => "..",
+            _ => "...",
+        };
         match self.phase {
+            LocalLlmPhase::Offline => "Qwen · Off".into(),
+            LocalLlmPhase::Starting => format!("Cargando{dots}"),
+            LocalLlmPhase::Stopping => format!("Apagando{dots}"),
             LocalLlmPhase::Generating => {
                 if let Some(tps) = self.gen_tps {
                     format!("{name} · {tps:.1} t/s")
@@ -85,6 +126,89 @@ impl LocalLlmStatus {
                 }
             }
         }
+    }
+}
+
+pub fn resolve_start_script(configured: Option<&str>) -> Option<String> {
+    if let Some(path) = configured {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() && std::path::Path::new(trimmed).is_file() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Ok(userprofile) = std::env::var("USERPROFILE") {
+        let candidates = [
+            format!(r"{userprofile}\Desktop\Projects\Personales\qwen\start-qwen4-polystrata.ps1"),
+            format!(r"{userprofile}\Desktop\Projects\Personales\qwen\start-qwen4.ps1"),
+        ];
+        for c in candidates {
+            if std::path::Path::new(&c).is_file() {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
+pub fn start_local_server(script_path: &str) -> Result<(), String> {
+    if !std::path::Path::new(script_path).is_file() {
+        return Err(format!("Script no encontrado: {script_path}"));
+    }
+    let log_path = std::env::temp_dir().join("quotabar-llm.log");
+    let log_out = std::fs::File::create(&log_path).ok();
+    let log_err = log_out.as_ref().and_then(|f| f.try_clone().ok());
+
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-WindowStyle",
+        "Hidden",
+        "-File",
+        script_path,
+    ]);
+    cmd.stdin(std::process::Stdio::null());
+    if let Some(f) = log_out {
+        cmd.stdout(std::process::Stdio::from(f));
+    } else {
+        cmd.stdout(std::process::Stdio::null());
+    }
+    if let Some(f) = log_err {
+        cmd.stderr(std::process::Stdio::from(f));
+    } else {
+        cmd.stderr(std::process::Stdio::null());
+    }
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("No se pudo iniciar: {e}"))
+}
+
+pub fn stop_local_server() -> Result<(), String> {
+    let ps = concat!(
+        "Stop-Process -Name 'strata-poly','strata-vision','llama-server' -Force -ErrorAction SilentlyContinue; ",
+        "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" -ErrorAction SilentlyContinue | ",
+        "Where-Object { $_.CommandLine -like '*serve.server*' } | ",
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+    );
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps]);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("No se pudo detener: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            "Error deteniendo el servidor local".into()
+        } else {
+            err
+        })
     }
 }
 
@@ -405,6 +529,7 @@ impl LocalLlmTracker {
             ctx_max,
             decoded_tokens,
             gpu: None,
+            ..Default::default()
         })
     }
 
@@ -533,6 +658,7 @@ impl LocalLlmTracker {
             ctx_max,
             decoded_tokens,
             gpu: None,
+            ..Default::default()
         })
     }
 
@@ -566,6 +692,7 @@ impl LocalLlmTracker {
             ctx_max: m.context_length,
             decoded_tokens: 0,
             gpu: None,
+            ..Default::default()
         })
     }
 
@@ -593,6 +720,7 @@ impl LocalLlmTracker {
             ctx_max: m.max_context_length,
             decoded_tokens: 0,
             gpu: None,
+            ..Default::default()
         })
     }
 }
